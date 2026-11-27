@@ -33,9 +33,9 @@ define('NUR_GRUNDSTUECK', true);
 define('AUTOS_TABELLE',     '`ims`.`autos`');
 define('AUTOS_ID_SPALTE',   'auto_id');
 define('AUTOS_FIN_SPALTE',  'fgstnr');   // Spalte mit der Fahrgestellnummer – bitte prüfen
-// Optional: nur Fahrzeuge im Bestand, z. B. "verkauft = 0". Leer = alle mit FIN.
-// Gibt es dieselbe FIN mehrfach, gilt die höchste (neueste) Auto-ID.
-define('BESTAND_BEDINGUNG', '');
+// Nur Fahrzeuge, die in den letzten 2 Jahren eingegangen sind (Eingangsdatum ist DATE).
+// Leer = alle mit FIN. Gibt es dieselbe FIN mehrfach, gilt die höchste (neueste) Auto-ID.
+define('BESTAND_BEDINGUNG', "`eingangsdatum` >= DATE_SUB(CURDATE(), INTERVAL 2 YEAR)");
 
 // Grenzen des Grundstücks = Bereich der Luftbild-Karte (aus gps-functions.php)
 require_once dirname(__FILE__) . '/gps-functions.php';

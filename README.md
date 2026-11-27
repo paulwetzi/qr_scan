@@ -47,7 +47,7 @@ Der IMS-Server greift mit `TOKEN` zu (steht nur im Apps Script und in `gps-sync.
 
 ## IMS-Anbindung
 
-`ims/gps-sync.php` nach `api/gps-sync.php` im IMS kopieren (neben `update-geolocation.php`), oben `SHEET_TOKEN` und `SCANNER_USERID` eintragen, für das FIN-Lesen `AUTOS_FIN_SPALTE` (Spalte mit der FIN in `ims.autos`, Standard `fgstnr`) und optional `BESTAND_BEDINGUNG` prüfen, und per Cronjob regelmäßig ausführen:
+`ims/gps-sync.php` nach `api/gps-sync.php` im IMS kopieren (neben `update-geolocation.php`), oben `SHEET_TOKEN` und `SCANNER_USERID` eintragen, für das FIN-Lesen `AUTOS_FIN_SPALTE` (Spalte mit der FIN in `ims.autos`, Standard `fgstnr`) und `BESTAND_BEDINGUNG` prüfen (Standard: nur Fahrzeuge mit `eingangsdatum` in den letzten 2 Jahren), und per Cronjob regelmäßig ausführen:
 
 ```
 */5 * * * * php /pfad/zum/ims/api/gps-sync.php >> /var/log/gps-sync.log 2>&1
