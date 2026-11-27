@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#1980f6">
-    <link rel="stylesheet" href="style.css?v=9">
+    <link rel="stylesheet" href="style.css?v=10">
     <title>Fahrzeug-Scanner</title>
 </head>
 
@@ -29,6 +29,8 @@
         <div id="app" hidden>
         <div class="camera">
             <div id="reader"></div>
+            <div id="fin-rahmen" aria-hidden="true"></div>
+            <div id="fin-hinweis"></div>
             <button id="btn-zoom" type="button" hidden>1×</button>
             <button id="btn-start" hidden>Kamera starten</button>
         </div>
@@ -42,8 +44,10 @@
         </div>
     </main>
 
-    <script src="config.js?v=9"></script>
-    <script src="script.js?v=9"></script>
+    <script src="lib/tesseract/tesseract.min.js?v=10"></script>
+    <script src="fin-ocr.js?v=10"></script>
+    <script src="config.js?v=10"></script>
+    <script src="script.js?v=10"></script>
 </body>
 
 </html>

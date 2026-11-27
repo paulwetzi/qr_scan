@@ -2,7 +2,7 @@
 
 Web-App zum Erfassen, wo Verkaufsfahrzeuge stehen.
 
-**Ablauf:** Handy an den QR-Code halten → Bildschirm blinkt grün → nächstes Auto. Keine Eingaben, kein Tippen.
+**Ablauf:** Handy an den QR-Code oder an die FIN hinter der Windschutzscheibe halten → Bildschirm blinkt grün → nächstes Auto. Keine Eingaben, kein Tippen.
 
 Die QR-Aufkleber enthalten einen IMS-Link (`.../api/qr-analyze.php?autoid=…&fgstnr=…`) mit Base64-kodierter Auto-ID und FIN. Die App liest daraus die FIN, nimmt den aktuellen GPS-Standort dazu und speichert alles in ein Google Sheet. Der komplette Link wird mitgespeichert, `php/fahrzeuge.php` liest daraus die Auto-ID. QR-Codes ohne FIN werden mit ihrem Inhalt gespeichert. Dasselbe Auto wird innerhalb von 20 Sekunden nur einmal gespeichert. Ohne Netz bleiben die Scans auf dem Handy und werden automatisch nachgesendet.
 
@@ -15,6 +15,16 @@ Die QR-Aufkleber enthalten einen IMS-Link (`.../api/qr-analyze.php?autoid=…&fg
 | IMS-Anbindung | `ims/gps-sync.php` | Standorte aus dem Sheet in `ims.autos_gpsdaten` eintragen |
 | IMS-Anzeige | `ims/gps-functions.php`, `ims/gps-luftbild-laden.php`, `ims/ansicht-ausschnitt.php` | Luftbild mit blinkendem Punkt und „Letzter Scan“ |
 | Übersicht | `php/fahrzeuge.php` | Liste aus dem Sheet holen und als Tabelle anzeigen |
+
+## FIN lesen (Windschutzscheibe)
+
+Neben dem QR-Code liest die App auch die Fahrgestellnummer, die hinter der Windschutzscheibe steht. Die FIN muss dazu in den gestrichelten Rahmen in der Bildmitte; oben im Bild zeigt die App, was sie gerade liest.
+
+- Texterkennung mit [Tesseract.js](https://github.com/naptha/tesseract.js) (Apache 2.0), komplett im Handy, Dateien in `lib/tesseract/`. Beim ersten Öffnen werden ca. 7 MB geladen, danach bleibt alles im Browser-Speicher.
+- **Abgleich mit dem Bestand:** Texterkennung verwechselt manche Zeichen immer wieder gleich (8/B, V/U, 0/4). Deshalb wird jede gelesene FIN der ähnlichsten FIN aus dem IMS-Bestand zugeordnet (bis zu 3 abweichende Stellen). Genau gelesen und eindeutig → sofort übernommen; sonst sind 2 übereinstimmende Lesungen nötig, bei Autos mit fast gleicher FIN im Bestand 3. Die Auto-ID kommt dabei gleich aus dem Bestand.
+- Den Bestand (FIN → Auto-ID) schickt `ims/gps-sync.php` ans Sheet (Blatt **Bestand**), wenn er sich geändert hat. Die App lädt ihn beim Start und alle 6 Stunden.
+- Ohne Bestand werden nur FINs übernommen, die 3-mal gleich gelesen wurden, markiert als „FIN ungeprüft“. Ins IMS kommen sie nur, wenn es die FIN dort gibt.
+- Im Verlauf steht in der Spalte **Quelle**, ob ein Scan per QR-Code oder FIN erfasst wurde.
 
 ## Zugriffsschutz (Gerätefreigabe)
 
@@ -37,7 +47,7 @@ Der IMS-Server greift mit `TOKEN` zu (steht nur im Apps Script und in `gps-sync.
 
 ## IMS-Anbindung
 
-`ims/gps-sync.php` nach `api/gps-sync.php` im IMS kopieren (neben `update-geolocation.php`), oben `SHEET_TOKEN` und `SCANNER_USERID` eintragen und per Cronjob regelmäßig ausführen:
+`ims/gps-sync.php` nach `api/gps-sync.php` im IMS kopieren (neben `update-geolocation.php`), oben `SHEET_TOKEN` und `SCANNER_USERID` eintragen, für das FIN-Lesen `AUTOS_FIN_SPALTE` (Spalte mit der FIN in `ims.autos`, Standard `fgstnr`) und optional `BESTAND_BEDINGUNG` prüfen, und per Cronjob regelmäßig ausführen:
 
 ```
 */5 * * * * php /pfad/zum/ims/api/gps-sync.php >> /var/log/gps-sync.log 2>&1

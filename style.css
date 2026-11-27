@@ -98,6 +98,37 @@ h1 {
     color: var(--muted);
 }
 
+/* Rahmen für die FIN (muss zu RAHMEN in fin-ocr.js passen: 86 % x 20 % der Bildmitte) */
+#fin-rahmen {
+    position: absolute;
+    left: 7%;
+    width: 86%;
+    top: 40%;
+    height: 20%;
+    border: 2px dashed rgba(255, 255, 255, 0.75);
+    border-radius: 8px;
+    box-shadow: 0 0 0 2000px rgba(0, 0, 0, 0.18);
+    pointer-events: none;
+}
+
+#fin-hinweis {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 8px;
+    text-align: center;
+    color: #fff;
+    font-size: 14px;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+    pointer-events: none;
+    padding: 0 60px;
+}
+
+#fin-hinweis.aktiv {
+    font-family: ui-monospace, Consolas, monospace;
+    color: #fde68a;
+}
+
 #btn-zoom {
     position: absolute;
     right: 10px;
@@ -170,6 +201,16 @@ h1 {
     letter-spacing: 0.02em;
 }
 
+#history strong .quelle {
+    font-weight: 600;
+    color: var(--ok);
+    font-size: 11px;
+}
+
+#history strong .quelle.ungeprueft {
+    color: var(--pending);
+}
+
 #history strong .autoid {
     font-weight: 400;
     color: var(--muted);
@@ -224,6 +265,7 @@ h1 {
     z-index: 11;
     pointer-events: none;
     max-width: 90vw;
-    word-break: break-all;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
     text-align: center;
 }

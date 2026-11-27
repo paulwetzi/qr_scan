@@ -12,11 +12,15 @@
  * POST  {aktion:"anmelden", geraet, name}  -> Gerät meldet sich an bzw. fragt seinen Status ab
  * POST  {geraet, scans:[...]}              -> Scans speichern (nur freigegebene Geräte)
  * GET   ?token=...  oder  ?geraet=...      -> Liste aller Fahrzeuge mit letztem Standort (JSON)
+ * GET   ... &bestand=1 [&stand=...]          -> Fahrzeugbestand FIN -> Auto-ID (für das FIN-Lesen der App)
+ * POST  {aktion:"bestand", token, stand, fahrzeuge:[[fin, autoId], ...]}
+ *                                          -> IMS (gps-sync.php) schickt den aktuellen Bestand
  *
  * Tabellenblätter werden automatisch angelegt:
  *   "Standorte" – eine Zeile pro Fahrzeug, immer der letzte Scan
  *   "Verlauf"   – jeder Scan als eigene Zeile
  *   "Geräte"    – angemeldete Geräte, Freigabe per Häkchen
+ *   "Bestand"   – FIN -> Auto-ID aus dem IMS (wird von gps-sync.php überschrieben)
  */
 
 // Geheimes Wort für den IMS-Server. Muss ein eigenes Wort sein und mit
@@ -26,10 +30,12 @@ const TOKEN = "HIER-EIN-GEHEIMES-WORT-EINTRAGEN";
 const STANDORTE = "Standorte";
 const VERLAUF = "Verlauf";
 const GERAETE = "Geräte";
+const BESTAND = "Bestand";
 // Standorte: eine Zeile pro Auto-ID (dieselbe FIN kann im IMS unter mehreren Auto-IDs angelegt sein).
 // Codes ohne Auto-ID werden über die FIN geführt.
 const HEAD_STANDORTE = ["Auto-ID", "FIN", "Latitude", "Longitude", "Genauigkeit (m)", "Zuletzt gescannt", "Karte", "Link"];
-const HEAD_VERLAUF = ["Scan-ID", "FIN", "Latitude", "Longitude", "Genauigkeit (m)", "Gescannt am", "Link", "Gerät", "Auto-ID"];
+const HEAD_VERLAUF = ["Scan-ID", "FIN", "Latitude", "Longitude", "Genauigkeit (m)", "Gescannt am", "Link", "Gerät", "Auto-ID", "Quelle"];
+const HEAD_BESTAND = ["FIN", "Auto-ID"];
 const HEAD_GERAETE = ["Geräte-ID", "Name", "Angefragt am", "Freigegeben", "Zuletzt aktiv"];
 
 const MAX_OFFENE_ANFRAGEN = 30;   // Schutz gegen massenhaft Anmeldungen
@@ -46,6 +52,7 @@ function doPost(e) {
   lock.waitLock(20000);
   try {
     if (data.aktion === "anmelden") return anmelden(data);
+    if (data.aktion === "bestand") return speichereBestand(data);
 
     const geraet = findeGeraet(data.geraet);
     if (!geraet || !geraet.freigegeben) {
@@ -67,6 +74,8 @@ function doGet(e) {
       return json({ ok: false, gesperrt: true, error: "Kein Zugriff" });
     }
   }
+
+  if (p.bestand === "1") return gibBestand(p.stand);
 
   const standorte = standorteBlatt();
   const lastRow = standorte.getLastRow();
@@ -161,14 +170,16 @@ function speichereScans(scans, geraeteName) {
     if (!s || !s.id || !s.fin) return;
     const fin = String(s.fin).toUpperCase().slice(0, 300);
     const link = String(s.link || "").slice(0, 500);
-    const autoId = gueltigeAutoId(s.autoId) || autoIdAusLink(link) || "";
+    // Auto-ID: vom Handy, aus dem QR-Link oder (bei gelesener FIN) aus dem Bestand
+    const autoId = gueltigeAutoId(s.autoId) || autoIdAusLink(link) || autoIdAusBestand(fin) || "";
+    const quelle = s.quelle === "fin" ? "FIN gelesen" : "QR";
     const time = new Date(s.gescanntAm || Date.now());
     const lat = numOrEmpty(s.latitude);
     const lng = numOrEmpty(s.longitude);
     const acc = numOrEmpty(s.genauigkeit);
 
     if (!known.has(s.id)) {
-      verlauf.appendRow([s.id, fin, lat, lng, acc, time, link, geraeteName, autoId]);
+      verlauf.appendRow([s.id, fin, lat, lng, acc, time, link, geraeteName, autoId, quelle]);
       known.add(s.id);
     }
 
@@ -212,6 +223,55 @@ function setzeStandort(sh, zeilen, rowData) {
 
 function kartenLink(lat, lng) {
   return "https://www.google.com/maps?q=" + lat + "," + lng;
+}
+
+// ---------- Bestand (FIN -> Auto-ID aus dem IMS) ----------
+
+function speichereBestand(data) {
+  if (!TOKEN || TOKEN === "HIER-EIN-GEHEIMES-WORT-EINTRAGEN" || data.token !== TOKEN) {
+    return json({ ok: false, error: "Falscher Token" });
+  }
+  const zeilen = [];
+  (Array.isArray(data.fahrzeuge) ? data.fahrzeuge : []).forEach((e) => {
+    const fin = String((e && e[0]) || "").toUpperCase().trim();
+    const id = gueltigeAutoId(e && e[1]);
+    if (/^[A-HJ-NPR-Z0-9]{17}$/.test(fin) && id) zeilen.push([fin, id]);
+  });
+  const sh = sheet(BESTAND, HEAD_BESTAND);
+  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, HEAD_BESTAND.length).clearContent();
+  if (zeilen.length) {
+    sh.getRange(2, 2, zeilen.length, 1).setNumberFormat("@");   // Auto-ID als Text
+    sh.getRange(2, 1, zeilen.length, HEAD_BESTAND.length).setValues(zeilen);
+  }
+  const stand = String(data.stand || new Date().toISOString()).slice(0, 64);
+  PropertiesService.getScriptProperties().setProperty("bestandStand", stand);
+  CacheService.getScriptCache().remove("bestand");
+  return json({ ok: true, anzahl: zeilen.length, stand: stand });
+}
+
+function leseBestand() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(BESTAND);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues()
+    .filter((r) => r[0] && r[1] !== "")
+    .map((r) => [String(r[0]), String(r[1])]);
+}
+
+// Antwort für die App; mit ?stand=... nur dann die ganze Liste, wenn sie sich geändert hat
+function gibBestand(standHandy) {
+  const stand = PropertiesService.getScriptProperties().getProperty("bestandStand") || "";
+  if (standHandy && stand && standHandy === stand) return json({ ok: true, unveraendert: true, stand: stand });
+  return json({ ok: true, stand: stand, fahrzeuge: leseBestand() });
+}
+
+let bestandMap = null;
+function autoIdAusBestand(fin) {
+  if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(fin)) return null;
+  if (!bestandMap) {
+    bestandMap = {};
+    leseBestand().forEach((r) => { bestandMap[r[0]] = r[1]; });
+  }
+  return bestandMap[fin] || null;
 }
 
 // ---------- Auto-ID ----------

@@ -1,5 +1,5 @@
 // Fahrzeug-Scanner
-// Ablauf: Handy hinhalten -> QR erkannt -> grünes Blinken -> nächstes Auto.
+// Ablauf: Handy hinhalten -> QR-Code oder FIN (Windschutzscheibe) erkannt -> grünes Blinken -> nächstes Auto.
 // Keine Eingaben nötig. GPS läuft im Hintergrund mit, gespeichert wird ins Google Sheet.
 
 const CONFIG = window.QR_SCAN_CONFIG || {};
@@ -143,29 +143,54 @@ function feedback(text) {
 
 // ---------- Scannen ----------
 
-const recent = new Map(); // Auto-ID (bzw. FIN) -> Zeitpunkt des letzten Scans
+const recent = new Map(); // "ID <auto-id>" bzw. "FIN <fin>" -> Zeitpunkt des letzten Scans
+let lastQrAt = 0;
 
-async function onScan(decodedText) {
+function kuerzlich(keys, now) {
+    return keys.some((k) => recent.has(k) && now - recent.get(k) < COOLDOWN_MS);
+}
+
+// QR-Code erkannt
+function onScan(decodedText) {
     const raw = String(decodedText || "").trim();
     if (!raw) return;
+    lastQrAt = Date.now();
 
     // Auto-ID und FIN aus dem Link; ohne beides dient der QR-Inhalt als Kennung
     const autoid = extractAutoId(raw);
     const vin = extractVin(raw) || raw;
-    const key = autoid ? "ID " + autoid : vin;
+    speichereScan({ vin: vin, autoid: autoid, link: raw, quelle: "qr", geprueft: true });
+}
 
+// FIN hinter der Windschutzscheibe gelesen (fin-ocr.js)
+function onFinGelesen(r) {
+    speichereScan({ vin: r.fin, autoid: r.autoId || null, link: "", quelle: "fin", geprueft: !!r.geprueft });
+}
+
+async function speichereScan(e) {
+    // Dasselbe Auto (per Auto-ID oder FIN) zählt innerhalb der Sperrzeit nur einmal,
+    // egal ob über QR-Code oder FIN erkannt
+    const keys = [];
+    if (e.autoid) keys.push("ID " + e.autoid);
+    if (e.vin) keys.push("FIN " + e.vin);
     const now = Date.now();
-    if (recent.has(key) && now - recent.get(key) < COOLDOWN_MS) return;
-    recent.set(key, now);
+    if (kuerzlich(keys, now)) return;
+    keys.forEach((k) => recent.set(k, now));
+    if (window.FinOcr) FinOcr.zuruecksetzen();
 
-    const label = (vin.length > 40 ? vin.slice(0, 40) + "…" : vin) + (autoid ? " · ID " + autoid : "");
+    const vin = e.vin;
+    const autoid = e.autoid;
+    const label = (vin.length > 40 ? vin.slice(0, 40) + "…" : vin) + (autoid ? "\nID " + autoid : "") +
+        (e.quelle === "fin" && !e.geprueft ? "\n(ungeprüft)" : "");
     feedback("✓ " + label);
 
     const scan = {
         id: (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(now) + "-" + Math.random().toString(36).slice(2),
         vin: vin,
         autoid: autoid,
-        link: raw,
+        link: e.link,
+        quelle: e.quelle,
+        geprueft: e.geprueft,
         scannedAt: new Date().toISOString(),
         latitude: null,
         longitude: null,
@@ -212,6 +237,7 @@ async function flush() {
                     autoId: s.autoid || extractAutoId(s.link) || null,
                     fin: s.vin,
                     link: s.link,
+                    quelle: s.quelle || "qr",
                     latitude: s.latitude,
                     longitude: s.longitude,
                     genauigkeit: s.accuracy,
@@ -259,6 +285,13 @@ function render() {
             idEl.className = "autoid";
             idEl.textContent = " ID " + aid;
             vin.appendChild(idEl);
+        }
+        if (s.quelle === "fin") {
+            const q = document.createElement("small");
+            q.className = "quelle" + (s.geprueft ? "" : " ungeprueft");
+            q.textContent = s.geprueft ? " FIN" : " FIN ungeprüft";
+            q.title = s.geprueft ? "von der Scheibe gelesen, im Bestand gefunden" : "von der Scheibe gelesen, nicht mit dem Bestand abgeglichen";
+            vin.appendChild(q);
         }
 
         const time = document.createElement("span");
@@ -436,6 +469,92 @@ async function startCamera() {
     }
 }
 
+// ---------- FIN lesen (Windschutzscheibe) ----------
+// Läuft neben der QR-Erkennung: liest den Text im Rahmen in der Bildmitte und gleicht ihn
+// mit dem Fahrzeugbestand aus dem IMS ab (fin-ocr.js).
+
+const BESTAND_KEY = "qr_scan_bestand";
+const OCR_PAUSE_MS = 250;
+let ocrStatus = "aus";       // aus | laedt | bereit | fehler
+let ocrBusy = false;
+let ocrTimer = null;
+
+function finHinweis(text, aktiv) {
+    const el = $("fin-hinweis");
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle("aktiv", !!aktiv);
+}
+
+function zeigeOcrStatus() {
+    if (ocrStatus === "laedt") finHinweis("FIN-Erkennung wird geladen …");
+    else if (ocrStatus === "fehler") finHinweis("FIN-Erkennung nicht verfügbar – QR-Code geht");
+    else if (ocrStatus === "bereit") finHinweis(FinOcr.hatBestand() ? "QR-Code oder FIN in den Rahmen" : "QR-Code oder FIN in den Rahmen (Bestand fehlt)");
+}
+
+async function starteOcr() {
+    if (!window.FinOcr || ocrStatus === "laedt" || ocrStatus === "bereit") return;
+    ocrStatus = "laedt";
+    zeigeOcrStatus();
+    try {
+        await FinOcr.init();
+        ocrStatus = "bereit";
+    } catch (e) {
+        ocrStatus = "fehler";
+    }
+    zeigeOcrStatus();
+    ocrTick();
+}
+
+async function ocrTick() {
+    ocrTimer = null;
+    if (ocrStatus !== "bereit" || !appUnlocked) return;
+    if (!stream || document.hidden || ocrBusy || video.readyState < 2) {
+        ocrTimer = setTimeout(ocrTick, 500);
+        return;
+    }
+    // Kurz nach einem QR-Treffer nicht lesen (das Auto ist schon erfasst)
+    if (Date.now() - lastQrAt < 2000) {
+        ocrTimer = setTimeout(ocrTick, 500);
+        return;
+    }
+    ocrBusy = true;
+    try {
+        const r = await FinOcr.lesen(video);
+        if (r.fin) {
+            onFinGelesen(r);
+            zeigeOcrStatus();
+        } else if (r.vorschau) {
+            finHinweis("FIN: " + r.vorschau + " …", true);
+        } else {
+            zeigeOcrStatus();
+        }
+    } catch (e) {
+        /* einzelne Lesung fehlgeschlagen – weiter */
+    } finally {
+        ocrBusy = false;
+    }
+    ocrTimer = setTimeout(ocrTick, OCR_PAUSE_MS);
+}
+
+// Fahrzeugbestand (FIN -> Auto-ID) vom Sheet holen; bleibt auf dem Handy gespeichert
+async function ladeBestand() {
+    let lokal = null;
+    try { lokal = JSON.parse(localStorage.getItem(BESTAND_KEY)); } catch (e) { lokal = null; }
+    if (lokal && lokal.fahrzeuge && window.FinOcr) FinOcr.setBestand(lokal.fahrzeuge);
+    if (!CONFIG.sheetUrl || !navigator.onLine) { zeigeOcrStatus(); return; }
+    try {
+        const url = CONFIG.sheetUrl + "?geraet=" + encodeURIComponent(GERAET.id) + "&bestand=1" +
+            (lokal && lokal.stand ? "&stand=" + encodeURIComponent(lokal.stand) : "");
+        const r = await fetch(url).then((res) => res.json());
+        if (r.ok && !r.unveraendert && Array.isArray(r.fahrzeuge)) {
+            if (window.FinOcr) FinOcr.setBestand(r.fahrzeuge);
+            try { localStorage.setItem(BESTAND_KEY, JSON.stringify({ stand: r.stand, fahrzeuge: r.fahrzeuge })); } catch (e) { /* zu groß – nur im Speicher */ }
+        }
+    } catch (e) { /* offline – gespeicherter Bestand bleibt */ }
+    zeigeOcrStatus();
+}
+
 // ---------- Gerätefreigabe ----------
 // Nur Geräte, die im Sheet (Blatt "Geräte") freigegeben sind, dürfen scannen.
 
@@ -528,8 +647,11 @@ async function unlockApp() {
         await setupNativeDetector();
         window.addEventListener("online", flush);
         setInterval(flush, 20000);
+        ladeBestand();
+        setInterval(ladeBestand, 6 * 3600 * 1000);
     }
     startCamera();
+    starteOcr();
     flush();
 }
 
@@ -550,7 +672,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // Handy gesperrt / App gewechselt: Kamera aus, beim Zurückkommen wieder an
     document.addEventListener("visibilitychange", () => {
         if (document.hidden) stopCamera();
-        else if (appUnlocked) startCamera();
+        else if (appUnlocked) { startCamera(); if (ocrStatus === "bereit" && !ocrTimer && !ocrBusy) ocrTick(); }
     });
 
     if (GERAET.freigegeben) {

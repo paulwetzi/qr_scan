@@ -9,6 +9,10 @@
  *
  * Das Skript ist mehrfach ausführbar: Ein Scan wird nur eingetragen, wenn für diese
  * Auto-ID mit genau diesem Zeitpunkt noch keine Zeile existiert.
+ *
+ * Außerdem schickt es den Fahrzeugbestand (FIN -> Auto-ID aus ims.autos) ans Sheet, wenn er
+ * sich geändert hat. Damit gleicht die App gelesene FINs (Windschutzscheibe) ab, und Scans
+ * ohne QR-Code bekommen ihre Auto-ID.
  * Läuft auf PHP 5 (mysql_*), wie das restliche IMS.
  */
 
@@ -24,6 +28,14 @@ define('SCANNER_USERID', 0);
 
 // true = wie update-geolocation.php nur Positionen auf dem Grundstück übernehmen
 define('NUR_GRUNDSTUECK', true);
+
+// Fahrzeugbestand für das FIN-Lesen der App
+define('AUTOS_TABELLE',     '`ims`.`autos`');
+define('AUTOS_ID_SPALTE',   'auto_id');
+define('AUTOS_FIN_SPALTE',  'fgstnr');   // Spalte mit der Fahrgestellnummer – bitte prüfen
+// Optional: nur Fahrzeuge im Bestand, z. B. "verkauft = 0". Leer = alle mit FIN.
+// Gibt es dieselbe FIN mehrfach, gilt die höchste (neueste) Auto-ID.
+define('BESTAND_BEDINGUNG', '');
 
 // Grenzen des Grundstücks = Bereich der Luftbild-Karte (aus gps-functions.php)
 require_once dirname(__FILE__) . '/gps-functions.php';
@@ -73,23 +85,80 @@ function gps_sync_zahl($wert) {
     return number_format((float)$wert, 7, '.', '');
 }
 
+function gps_sync_fin($wert) {
+    $fin = strtoupper(preg_replace('/[\s\-]+/', '', (string)$wert));
+    return preg_match('/^[A-HJ-NPR-Z0-9]{17}$/', $fin) ? $fin : null;
+}
+
+// Anfrage ans Apps Script (GET, oder POST mit JSON). Liefert array($antwort, $fehler).
+function gps_sync_anfrage($url, $post = null) {
+    $ch = curl_init($url);
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);   // Google leitet die Antwort um
+    curl_setopt($ch, CURLOPT_TIMEOUT, 60);
+    // Aktuelle Zertifikatsliste mitliefern: Die des Servers ist zu alt für Google
+    // ("SSL certificate problem ... certificate verify failed"). cacert.pem liegt neben diesem Skript.
+    $ca = dirname(__FILE__) . '/cacert.pem';
+    if (is_file($ca)) {
+        curl_setopt($ch, CURLOPT_CAINFO, $ca);
+    }
+    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+    if ($post !== null) {
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, $post);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, array('Content-Type: text/plain;charset=utf-8'));
+    }
+    $antwort = curl_exec($ch);
+    $fehler  = curl_error($ch);
+    curl_close($ch);
+    return array($antwort, $fehler);
+}
+
+// ---------- Fahrzeugbestand aus dem IMS (FIN -> neueste Auto-ID) ----------
+
+$bestand = array();
+$sql = "SELECT `" . AUTOS_ID_SPALTE . "` AS id, `" . AUTOS_FIN_SPALTE . "` AS fin FROM " . AUTOS_TABELLE .
+       " WHERE `" . AUTOS_FIN_SPALTE . "` <> ''" . (BESTAND_BEDINGUNG != '' ? " AND (" . BESTAND_BEDINGUNG . ")" : '') .
+       " ORDER BY `" . AUTOS_ID_SPALTE . "`";
+$res = mysql_query($sql);
+if ($res) {
+    while ($r = mysql_fetch_assoc($res)) {
+        $fin = gps_sync_fin($r['fin']);
+        if ($fin !== null && ctype_digit((string)$r['id'])) {
+            $bestand[$fin] = (string)$r['id'];   // spätere (höhere) Auto-ID überschreibt
+        }
+    }
+} else {
+    echo 'Bestand nicht lesbar (Spaltennamen in gps-sync.php prüfen): ' . mysql_error() . $nl;
+}
+
+// Nur senden, wenn er sich geändert hat (oder einmal am Tag)
+if (count($bestand)) {
+    $liste = array();
+    foreach ($bestand as $fin => $id) {
+        $liste[] = array($fin, $id);
+    }
+    $hash = md5(json_encode($liste));
+    $merker = rtrim(sys_get_temp_dir(), '/\\') . '/gps-sync-bestand.md5';
+    $alt = is_file($merker) ? trim((string)@file_get_contents($merker)) : '';
+    if ($alt !== $hash || filemtime($merker) < time() - 86400) {
+        list($antwort, $fehler) = gps_sync_anfrage(SHEET_URL, json_encode(array(
+            'aktion' => 'bestand', 'token' => SHEET_TOKEN, 'stand' => $hash, 'fahrzeuge' => $liste
+        )));
+        $r = $antwort === false ? null : json_decode($antwort, true);
+        if (is_array($r) && !empty($r['ok'])) {
+            @file_put_contents($merker, $hash);
+            echo 'Bestand ans Sheet geschickt: ' . (int)$r['anzahl'] . ' Fahrzeuge' . $nl;
+        } else {
+            echo 'Bestand konnte nicht gesendet werden: ' . ($antwort === false ? $fehler : (isset($r['error']) ? $r['error'] : 'unbekannte Antwort')) . $nl;
+        }
+    }
+}
+
 // ---------- Daten aus dem Sheet holen ----------
 
-$ch = curl_init(SHEET_URL . '?token=' . urlencode(SHEET_TOKEN));
-curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);   // Google leitet die Antwort um
-curl_setopt($ch, CURLOPT_TIMEOUT, 30);
-// Aktuelle Zertifikatsliste mitliefern: Die des Servers ist zu alt für Google
-// ("SSL certificate problem ... certificate verify failed"). cacert.pem liegt neben diesem Skript.
-$ca = dirname(__FILE__) . '/cacert.pem';
-if (is_file($ca)) {
-    curl_setopt($ch, CURLOPT_CAINFO, $ca);
-}
-curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
-curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
-$antwort = curl_exec($ch);
-$fehler  = curl_error($ch);
-curl_close($ch);
+list($antwort, $fehler) = gps_sync_anfrage(SHEET_URL . '?token=' . urlencode(SHEET_TOKEN));
 
 if ($antwort === false) {
     die('Sheet nicht erreichbar: ' . $fehler . $nl);
@@ -112,6 +181,11 @@ foreach ($daten['fahrzeuge'] as $f) {
     $autoid = (isset($f['autoId']) && ctype_digit((string)$f['autoId'])) ? (string)$f['autoId'] : null;
     if ($autoid === null) {
         $autoid = gps_sync_autoid_aus_link(isset($f['link']) ? $f['link'] : '');
+    }
+    if ($autoid === null) {
+        // FIN von der Windschutzscheibe gelesen: Auto-ID über den Bestand
+        $fin = gps_sync_fin(isset($f['fin']) ? $f['fin'] : '');
+        if ($fin !== null && isset($bestand[$fin])) $autoid = $bestand[$fin];
     }
     if ($autoid === null) { $ohne_autoid++; continue; }
 
