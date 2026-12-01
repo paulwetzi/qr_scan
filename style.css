@@ -52,6 +52,28 @@ h1 {
     display: block;
 }
 
+/* Testansicht FIN-Lesen (?debug=1) */
+#fin-debug {
+    background: #fff;
+    border-radius: 12px;
+    padding: 10px;
+    margin: 0 0 12px;
+}
+
+#fin-debug canvas {
+    width: 100%;
+    height: auto;
+    border: 1px solid #ccc;
+    image-rendering: pixelated;
+}
+
+#fin-debug pre {
+    margin: 6px 0 0;
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
 /* Gerätefreigabe */
 .gate {
     background: #ffffff;
@@ -264,6 +286,7 @@ h1 {
     font-weight: 600;
     z-index: 11;
     pointer-events: none;
+    width: max-content;
     max-width: 90vw;
     white-space: pre-line;
     overflow-wrap: anywhere;

@@ -23,7 +23,9 @@ Neben dem QR-Code liest die App auch die Fahrgestellnummer, die hinter der Winds
 - Texterkennung mit [Tesseract.js](https://github.com/naptha/tesseract.js) (Apache 2.0), komplett im Handy, Dateien in `lib/tesseract/`. Beim ersten Öffnen werden ca. 7 MB geladen, danach bleibt alles im Browser-Speicher.
 - **Abgleich mit dem Bestand:** Texterkennung verwechselt manche Zeichen immer wieder gleich (8/B, V/U, 0/4). Deshalb wird jede gelesene FIN der ähnlichsten FIN aus dem IMS-Bestand zugeordnet (bis zu 3 abweichende Stellen). Genau gelesen und eindeutig → sofort übernommen; sonst sind 2 übereinstimmende Lesungen nötig, bei Autos mit fast gleicher FIN im Bestand 3. Die Auto-ID kommt dabei gleich aus dem Bestand.
 - Den Bestand (FIN → Auto-ID) schickt `ims/gps-sync.php` ans Sheet (Blatt **Bestand**), wenn er sich geändert hat. Die App lädt ihn beim Start und alle 6 Stunden.
-- Ohne Bestand werden nur FINs übernommen, die 3-mal gleich gelesen wurden, markiert als „FIN ungeprüft“. Ins IMS kommen sie nur, wenn es die FIN dort gibt.
+- Ohne Bestand übernimmt die App keine FIN (die Fehler wiederholen sich, mehrfach gleich gelesen ist kein Beweis). Oben im Kamerabild steht dann „FIN-Lesen wartet auf den Fahrzeugbestand“; QR-Codes gehen trotzdem.
+- Bildaufbereitung: örtliche Schwelle (Sauvola) statt einer Schwelle fürs ganze Bild, damit Spiegelungen und helle Flecken auf der Scheibe die Schrift nicht überstrahlen. Abwechselnd für dunkle Schrift auf hellem und helle Schrift auf dunklem Grund, normal und stärker weichgezeichnet (Punktschrift), gerade und ±4° gedreht.
+- **Testansicht:** `index.html?debug=1` zeigt unter der Kamera das aufbereitete Schwarz-Weiß-Bild, den gelesenen Text und wie viele FINs im Bestand sind.
 - Im Verlauf steht in der Spalte **Quelle**, ob ein Scan per QR-Code oder FIN erfasst wurde.
 
 ## Zugriffsschutz (Gerätefreigabe)

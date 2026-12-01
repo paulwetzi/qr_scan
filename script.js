@@ -489,7 +489,9 @@ function finHinweis(text, aktiv) {
 function zeigeOcrStatus() {
     if (ocrStatus === "laedt") finHinweis("FIN-Erkennung wird geladen …");
     else if (ocrStatus === "fehler") finHinweis("FIN-Erkennung nicht verfügbar – QR-Code geht");
-    else if (ocrStatus === "bereit") finHinweis(FinOcr.hatBestand() ? "QR-Code oder FIN in den Rahmen" : "QR-Code oder FIN in den Rahmen (Bestand fehlt)");
+    else if (ocrStatus === "bereit") finHinweis(FinOcr.hatBestand()
+        ? "QR-Code oder FIN in den Rahmen"
+        : "FIN-Lesen wartet auf den Fahrzeugbestand – QR-Code geht");
 }
 
 async function starteOcr() {
@@ -521,6 +523,7 @@ async function ocrTick() {
     ocrBusy = true;
     try {
         const r = await FinOcr.lesen(video);
+        if (DEBUG) zeigeDebug(r);
         if (r.fin) {
             onFinGelesen(r);
             zeigeOcrStatus();
@@ -535,6 +538,32 @@ async function ocrTick() {
         ocrBusy = false;
     }
     ocrTimer = setTimeout(ocrTick, OCR_PAUSE_MS);
+}
+
+// Testansicht (Adresse mit ?debug=1): zeigt, was die Texterkennung sieht und liest
+const DEBUG = /[?&]debug=1/.test(location.search);
+let debugLesungen = 0;
+
+function zeigeDebug(r) {
+    let box = $("fin-debug");
+    if (!box) {
+        box = document.createElement("section");
+        box.id = "fin-debug";
+        box.innerHTML = '<canvas></canvas><pre></pre>';
+        document.querySelector(".history").before(box);
+    }
+    debugLesungen++;
+    const bild = FinOcr.letztesBild();
+    if (bild) {
+        const c = box.querySelector("canvas");
+        c.width = bild.width;
+        c.height = bild.height;
+        c.getContext("2d").drawImage(bild, 0, 0);
+    }
+    box.querySelector("pre").textContent =
+        "Lesung " + debugLesungen + " · Bestand: " + (FinOcr.anzahlBestand ? FinOcr.anzahlBestand() : "?") + " FINs\n" +
+        "Text:  " + String(r.text || "").replace(/\s+/g, " ").trim().slice(0, 80) + "\n" +
+        "FIN?:  " + (r.vorschau || "–") + (r.fin ? "  ✓ übernommen" : "");
 }
 
 // Fahrzeugbestand (FIN -> Auto-ID) vom Sheet holen; bleibt auf dem Handy gespeichert
