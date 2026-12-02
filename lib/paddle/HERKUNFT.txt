@@ -1,0 +1,13 @@
+PaddleOCR im Browser – Herkunft der Dateien
+
+paddle-ocr.min.js   Bündel aus ppu-paddle-ocr 6.7.1 (MIT) und onnxruntime-web 1.31.1 (MIT, WASM-Teil)
+                    gebaut mit esbuild:
+                      eintrag.mjs:  import * as ort from "onnxruntime-web";
+                                    import { PaddleOcrService } from "ppu-paddle-ocr/web";
+                                    globalThis.PaddleOcrLib = { ort, PaddleOcrService };
+                      esbuild eintrag.mjs --bundle --minify --format=iife --platform=browser \
+                        --alias:onnxruntime-web=onnxruntime-web/wasm --outfile=paddle-ocr.min.js
+ort-wasm-simd-threaded.wasm/.mjs   aus onnxruntime-web 1.31.1 (dist/)
+paddle-worker.js    eigener Hintergrund-Thread für die Erkennung
+modelle/            PP-OCRv5 mobile (Erkennung + Text), PaddlePaddle, Apache 2.0 (siehe modelle/LICENSE),
+                    aus dem npm-Paket pdfmarkdown-ppocrv5-models

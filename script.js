@@ -561,7 +561,8 @@ function zeigeDebug(r) {
         c.getContext("2d").drawImage(bild, 0, 0);
     }
     box.querySelector("pre").textContent =
-        "Lesung " + debugLesungen + " · Bestand: " + (FinOcr.anzahlBestand ? FinOcr.anzahlBestand() : "?") + " FINs\n" +
+        "Lesung " + debugLesungen + " · Bestand: " + (FinOcr.anzahlBestand ? FinOcr.anzahlBestand() : "?") + " FINs" +
+        " · PaddleOCR: " + (FinOcr.paddleBereit && FinOcr.paddleBereit() ? FinOcr.paddleArt() : "lädt/aus") + "\n" +
         "Text:  " + String(r.text || "").replace(/\s+/g, " ").trim().slice(0, 80) + "\n" +
         "FIN?:  " + (r.vorschau || "–") + (r.fin ? "  ✓ übernommen" : "");
 }

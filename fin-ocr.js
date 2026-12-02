@@ -1,10 +1,13 @@
 // FIN-Erkennung per Texterkennung: liest die Fahrgestellnummer, die hinter der
-// Windschutzscheibe steht. Läuft komplett im Handy (Tesseract.js, liegt in lib/tesseract),
-// kein Server nötig. Nach dem ersten Laden (~7 MB) bleibt alles im Browser-Speicher.
+// Windschutzscheibe steht. Läuft komplett im Handy, kein Server nötig:
+//  - PaddleOCR (KI-Texterkennung PP-OCRv5, liegt in lib/paddle, ~35 MB, wird im Hintergrund
+//    nachgeladen) liest direkt das Farbbild, auch bei Spiegelungen und Tropfen
+//  - Tesseract.js (lib/tesseract, ~7 MB) liest abwechselnd dazu aufbereitete Schwarz-Weiß-Bilder
+// Nach dem ersten Laden bleibt alles im Browser-Speicher.
 //
-// Ablauf: Bildausschnitt im Rahmen -> Schwarz-Weiß mit örtlicher Schwelle (gegen Spiegelungen),
-// abwechselnd für dunkle und helle Schrift -> Text lesen -> 17-stellige FIN-Kandidaten suchen ->
-// nur übernehmen, wenn die FIN im Fahrzeugbestand aus dem IMS gefunden wird (schützt vor Lesefehlern).
+// Ablauf: Bildausschnitt im Rahmen -> Schräglage messen und gerade drehen -> abwechselnd
+// PaddleOCR und Tesseract-Rezepte -> Text -> nur übernehmen, wenn die FIN im Fahrzeugbestand
+// aus dem IMS gefunden wird (schützt vor Lesefehlern).
 
 (function () {
     "use strict";
@@ -19,6 +22,10 @@
     // für Punktschrift; "global"/"global-inv" = alte Variante (eine Schwelle für das ganze Bild)
     const OPT = Object.assign({ zielBreite: 1600, psm: "6", geradestellen: true,
         filter: true,
+        paddle: true,          // PaddleOCR zusätzlich verwenden (falls lib/paddle vorhanden)
+        paddleHoehe: 1.75,     // PaddleOCR bekommt einen etwas höheren Ausschnitt als der Rahmen
+        paddleBreite: 1280,
+        paddleKontrast: true,  // flaue Bilder vorher kräftiger machen    // ... auf diese Breite verkleinert (schneller, reicht für die Schrift)
         // Rezepte, die reihum probiert werden: Schriftart, Fenstergröße der örtlichen Schwelle,
         // Empfindlichkeit, gefiltert oder roh. Getestet an echten Fotos hinter der Scheibe.
         rezepte: [
@@ -372,7 +379,9 @@
             const c = fin.charCodeAt(i - 1);
             for (let j = 1; j <= L; j++) {
                 const v = vor[j - 1] + KOSTEN[(s.charCodeAt(j - 1) & 127) * 128 + c];
-                const x = vor[j] + 1, y = akt[j - 1] + 1;
+                // Fehlt das erste/letzte FIN-Zeichen, obwohl die Zeile dort weitergeht, zählt das wie ein
+                // klar anderes Zeichen (sonst wäre "...7331" fast gleich nah an "...7332" wie an sich selbst)
+                const x = vor[j] + ((i === 1 || (i === 17 && j < L)) ? 2 : 1), y = akt[j - 1] + 1;
                 const m = v < x ? (v < y ? v : y) : (x < y ? x : y);
                 akt[j] = m;
                 if (m < zeilenMin) zeilenMin = m;
@@ -409,17 +418,27 @@
 
     function naechsteZeile(s) {
         let best = -1, d1 = 99, d2 = 99;
+        const nah = [];
         for (let n = 0; n < bestandFins.length; n++) {
-            const d = abstandZeile(s, bestandFins[n], d2 - 1 < 4 ? d2 - 1 : 4);
+            const d = abstandZeile(s, bestandFins[n], 3);
+            if (d > 3) continue;
+            nah.push(n);
             if (d < d1) { d2 = d1; d1 = d; best = n; }
             else if (d < d2) d2 = d;
         }
-        if (best < 0 || d1 > 3) return null;
-        if (d1 > 0 && anderesAuto(s, bestandFins[best])) {
-            // für eine Weile merken: auch Teil-Lesungen dürfen dieses Bestandsauto dann nicht treffen
-            sperren.push({ zeit: Date.now(), fin: bestandFins[best] });
-            return null;
-        }
+        if (best < 0) return null;
+        // Steht in der Zeile sichtbar eine andere FIN (1-2 klar andere Zeichen), sind alle
+        // ähnlichen Bestandsautos für eine Weile gesperrt: auch Teil-Lesungen dürfen sie dann
+        // nicht treffen (z. B. Nachbar-FIN mit fortlaufender Nummer)
+        let bestGesperrt = false;
+        nah.forEach((n) => {
+            if (bestandFins[n] === s || s.indexOf(bestandFins[n]) >= 0) return;
+            if (anderesAuto(s, bestandFins[n])) {
+                sperren.push({ zeit: Date.now(), fin: bestandFins[n] });
+                if (n === best) bestGesperrt = true;
+            }
+        });
+        if (bestGesperrt) return null;
         return { fin: bestandFins[best], autoId: bestandIds[best], abstand: d1, abstand2: d2 };
     }
 
@@ -446,6 +465,179 @@
             if (!treffer || m.abstand < treffer.abstand) treffer = m;
         });
         return treffer;
+    }
+
+    // ---------- PaddleOCR ----------
+
+    let paddle = null;
+    let paddleLaden = null;
+    const pleinwand = document.createElement("canvas");
+    const pctx = pleinwand.getContext("2d", { willReadFrequently: true });
+
+    function skriptLaden(src) {
+        return new Promise((ok, fehler) => {
+            const s = document.createElement("script");
+            s.src = src;
+            s.onload = ok;
+            s.onerror = () => fehler(new Error("Laden fehlgeschlagen: " + src));
+            document.head.appendChild(s);
+        });
+    }
+
+    // PaddleOCR läuft in einem eigenen Thread (lib/paddle/paddle-worker.js); geht das nicht,
+    // direkt auf der Seite. Klappt beides nicht (alte Handys, Datei fehlt), läuft nur Tesseract.
+    let pWorker = null, pNr = 0;
+    const pWarten = new Map();
+    function workerAuftrag(nachricht, transfer) {
+        return new Promise((ok, fehler) => {
+            const id = ++pNr;
+            pWarten.set(id, { ok, fehler });
+            nachricht.id = id;
+            pWorker.postMessage(nachricht, transfer || []);
+        });
+    }
+    async function paddleImWorker(basis) {
+        pWorker = new Worker(basis + "paddle-worker.js?v=1");
+        pWorker.onmessage = (e) => {
+            const w = pWarten.get(e.data.id);
+            if (!w) return;
+            pWarten.delete(e.data.id);
+            if (e.data.ok) w.ok(e.data); else w.fehler(new Error(e.data.fehler));
+        };
+        pWorker.onerror = (e) => { pWarten.forEach((w) => w.fehler(new Error("Worker: " + (e.message || "Fehler")))); pWarten.clear(); };
+        await workerAuftrag({ typ: "init", basis: basis });
+        return {
+            recognize: async (canvas) => {
+                const bild = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+                return workerAuftrag({ typ: "lesen", bild: bild }, [bild.data.buffer]);
+            }
+        };
+    }
+    async function paddleAufSeite(basis) {
+        if (!window.PaddleOcrLib) await skriptLaden(basis + "paddle-ocr.min.js?v=1");
+        const { ort, PaddleOcrService } = window.PaddleOcrLib;
+        ort.env.wasm.wasmPaths = basis;
+        ort.env.wasm.numThreads = 1;
+        const holen = async (name) => {
+            const r = await fetch(basis + "modelle/" + name);
+            if (!r.ok) throw new Error(name + ": HTTP " + r.status);
+            return r.arrayBuffer();
+        };
+        const [det, rec, dict] = await Promise.all([
+            holen("PP-OCRv5_mobile_det_infer.ort"),
+            holen("PP-OCRv5_mobile_rec_infer.onnx"),
+            holen("ppocrv5_dict.txt")
+        ]);
+        const dienst = new PaddleOcrService({
+            model: { detection: det, recognition: rec, charactersDictionary: dict },
+            processing: { engine: "canvas-native" },
+            session: { executionProviders: ["wasm"] }
+        });
+        await dienst.initialize();
+        return dienst;
+    }
+    let paddleArt = "";
+    function paddleInit() {
+        if (paddleLaden) return paddleLaden;
+        if (!OPT.paddle) return Promise.resolve(false);
+        paddleLaden = (async () => {
+            const basis = new URL("lib/paddle/", document.baseURI).href;
+            if (OPT.paddleWorker !== false && window.Worker && window.OffscreenCanvas) {
+                try {
+                    paddle = await paddleImWorker(basis);
+                    paddleArt = "worker";
+                    return true;
+                } catch (e) {
+                    console.warn("PaddleOCR im Worker nicht möglich, lade auf der Seite:", e);
+                    if (pWorker) pWorker.terminate();
+                    pWorker = null;
+                }
+            }
+            paddle = await paddleAufSeite(basis);
+            paddleArt = "seite";
+            return true;
+        })();
+        paddleLaden.catch((e) => { console.warn("PaddleOCR nicht verfügbar:", e); paddle = null; });
+        return paddleLaden;
+    }
+
+    // Farbiger Ausschnitt (etwas höher als der Rahmen), gerade gedreht
+    function farbAusschnitt(video, winkel) {
+        const vw = video.videoWidth, vh = video.videoHeight;
+        if (!vw || !vh) return null;
+        const sw = Math.round(vw * RAHMEN.breite);
+        const sh = Math.min(vh, Math.round(vh * RAHMEN.hoehe * OPT.paddleHoehe));
+        const sx = Math.round((vw - sw) / 2), sy = Math.round((vh - sh) / 2);
+        const f = Math.min(1.5, OPT.paddleBreite / sw);
+        const w = Math.round(sw * f), h = Math.round(sh * f);
+        pleinwand.width = w;
+        pleinwand.height = h;
+        pctx.imageSmoothingQuality = "high";
+        pctx.fillStyle = "#808080";
+        pctx.fillRect(0, 0, w, h);
+        if (winkel) {
+            pctx.save();
+            pctx.translate(w / 2, h / 2);
+            pctx.rotate(winkel * Math.PI / 180);
+            pctx.drawImage(video, sx, sy, sw, sh, -w / 2, -h / 2, w, h);
+            pctx.restore();
+        } else {
+            pctx.drawImage(video, sx, sy, sw, sh, 0, 0, w, h);
+        }
+        if (OPT.paddleKontrast) kontrastStrecken(pctx, w, h);
+        return pleinwand;
+    }
+
+    // Flaue Bilder (Gegenlicht, Spiegelung über der ganzen Scheibe): Helligkeit auf den vollen
+    // Bereich strecken. Grenzen aus dem mittleren Streifen, wo die Schrift steht.
+    function kontrastStrecken(ctx, w, h) {
+        const bild = ctx.getImageData(0, 0, w, h), d = bild.data;
+        const hist = new Uint32Array(256);
+        const y0 = Math.round(h * 0.25), y1 = Math.round(h * 0.75);
+        for (let y = y0; y < y1; y++) for (let x = 0, i = y * w * 4; x < w; x++, i += 4) hist[(d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8]++;
+        const n = (y1 - y0) * w;
+        let lo = 0, hi = 255, acc = 0;
+        for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * 0.01) { lo = v; break; } }
+        acc = 0;
+        for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= n * 0.01) { hi = v; break; } }
+        if (hi - lo < 20 || hi - lo > 200) return;   // zu wenig Inhalt oder schon kräftig genug
+        const f = 255 / (hi - lo);
+        for (let i = 0; i < d.length; i += 4) {
+            d[i] = (d[i] - lo) * f; d[i + 1] = (d[i + 1] - lo) * f; d[i + 2] = (d[i + 2] - lo) * f;
+        }
+        ctx.putImageData(bild, 0, 0);
+    }
+
+    // Schräglage für PaddleOCR messen: aus der zuletzt von Tesseract gemessenen (wenn frisch),
+    // sonst schnell aus beiden Schwarz-Weiß-Varianten
+    let winkelZeit = 0;
+    function winkelFuerPaddle(video) {
+        if (Date.now() - winkelZeit < 1500 && letzterWinkel !== null) return letzterWinkel;
+        let best = null, anzahl = 0;
+        [OPT.rezepte[0], OPT.rezepte[1]].forEach((r) => {
+            const a = ausschnitt(video, r, 0, 1);
+            if (!a || a.zeichen.length < 5) return;
+            const g = schraeglage(a.zeichen, a.h);
+            if (g !== null && a.zeichen.length > anzahl) { best = g; anzahl = a.zeichen.length; }
+        });
+        letzterWinkel = best;
+        winkelZeit = Date.now();
+        return best;
+    }
+
+    async function paddleLesen(video) {
+        const grad = OPT.geradestellen ? winkelFuerPaddle(video) : null;
+        const winkel = grad !== null && Math.abs(grad) > (OPT.minWinkel || 3) ? -grad : 0;
+        const bild = farbAusschnitt(video, winkel);
+        if (!bild) return null;
+        letztesBild = bild;
+        try {
+            const r = await paddle.recognize(bild);
+            return (r && r.text) || "";
+        } catch (e) {
+            console.warn("PaddleOCR-Fehler:", e);
+            return "";
+        }
     }
 
     // ---------- Tesseract ----------
@@ -478,32 +670,49 @@
             return true;
         })();
         laden.catch(() => { laden = null; worker = null; });
+        paddleInit();   // im Hintergrund, Tesseract läuft schon vorher
         return laden;
     }
 
     // Liest einmal. Ergebnis: { fin: bestätigte FIN oder null, vorschau: zuletzt gelesener Kandidat }
+    let letzteMaschine = "";
     async function lesen(video) {
         if (!worker) await init();
         runde++;
-        // Rezepte reihum: dunkle/helle Schrift, kleines/großes Fenster, gefiltert/roh
-        // (gefiltert hilft bei Spiegelflecken, roh bei heller Schrift in dunklen Flächen)
-        // Hat das letzte Rezept etwas im Bestand gefunden, bleibt es dabei (Bestätigung kommt schneller)
-        if (!bleiben) rezeptNr = (rezeptNr + 1) % OPT.rezepte.length;
-        bleiben = false;
-        const rezept = OPT.rezepte[rezeptNr];
-        let a = ausschnitt(video, rezept, 0, 1);
-        if (!a) return { fin: null, vorschau: null };
-        // Schräg gehaltenes Handy: Schräglage aus den Zeichen messen und gerade gedreht neu aufbereiten
-        if (OPT.geradestellen && a.zeichen.length) {
-            const grad = schraeglage(a.zeichen, a.h);
-            letzterWinkel = grad;
-            if (grad !== null && Math.abs(grad) > (OPT.minWinkel || 3)) a = ausschnitt(video, rezept, -grad, 1.6);
+        // PaddleOCR und Tesseract wechseln sich ab. Hat der letzte Durchgang etwas im Bestand
+        // gefunden, bleibt es bei derselben Maschine bzw. demselben Rezept (Bestätigung kommt schneller).
+        const mitPaddle = !!paddle && (bleiben ? letzteMaschine === "paddle" : letzteMaschine !== "paddle");
+        let text, quelle;
+        if (mitPaddle) {
+            bleiben = false;
+            letzteMaschine = "paddle";
+            text = await paddleLesen(video);
+            if (text === null) return { fin: null, vorschau: null };
+            quelle = "paddle";
+        } else {
+            // Rezepte reihum: dunkle/helle Schrift, kleines/großes Fenster, gefiltert/roh
+            // (gefiltert hilft bei Spiegelflecken, roh bei heller Schrift in dunklen Flächen)
+            if (!bleiben || letzteMaschine !== "tesseract") rezeptNr = (rezeptNr + 1) % OPT.rezepte.length;
+            bleiben = false;
+            letzteMaschine = "tesseract";
+            const rezept = OPT.rezepte[rezeptNr];
+            let a = ausschnitt(video, rezept, 0, 1);
+            if (!a) return { fin: null, vorschau: null };
+            // Schräg gehaltenes Handy: Schräglage aus den Zeichen messen und gerade gedreht neu aufbereiten
+            if (OPT.geradestellen && a.zeichen.length) {
+                const grad = schraeglage(a.zeichen, a.h);
+                if (grad !== null) { letzterWinkel = grad; winkelZeit = Date.now(); }
+                if (grad !== null && Math.abs(grad) > (OPT.minWinkel || 3)) a = ausschnitt(video, rezept, -grad, 1.6);
+            }
+            const bild = a.bild;
+            letztesBild = bild;
+            if (!bild) return { fin: null, vorschau: null };
+            const { data } = await worker.recognize(bild);
+            text = (data && data.text) || "";
+            quelle = rezeptNr;
         }
-        const bild = a.bild;
-        letztesBild = bild;
-        if (!bild) return { fin: null, vorschau: null };
-        const { data } = await worker.recognize(bild);
-        const k = kandidaten(data && data.text);
+        const data = { text: text };
+        const k = kandidaten(text);
 
         if (hatBestand()) {
             // Mit Bestand: nur FINs übernehmen, die es im IMS wirklich gibt
@@ -517,13 +726,16 @@
             }
             const jetzt = Date.now();
             stimmen = stimmen.filter((s) => jetzt - s.zeit < FENSTER_MS);
-            stimmen.push({ zeit: jetzt, fin: m.fin, autoId: m.autoId, rezept: rezeptNr });
+            stimmen.push({ zeit: jetzt, fin: m.fin, autoId: m.autoId, rezept: quelle });
             const zahl = (fin) => stimmen.filter((s) => s.fin === fin).length;
             const eigene = zahl(m.fin);
             let ok;
+            const rezepteFuerFin = new Set(stimmen.filter((s) => s.fin === m.fin).map((s) => s.rezept));
             if (m.abstand2 >= 3) {
-                // keine ähnliche FIN im Bestand: 2 übereinstimmende Lesungen reichen
-                ok = eigene >= 2;
+                // keine ähnliche FIN im Bestand: 2 übereinstimmende Lesungen reichen, aber aus zwei
+                // verschiedenen Rezepten (dasselbe Rezept macht auf demselben Bild denselben Fehler)
+                ok = eigene >= 2 && rezepteFuerFin.size >= 2;
+                if (!ok && eigene >= 2) bleiben = false;
             } else {
                 // Bestand hat eine fast gleiche FIN (z. B. fortlaufende Nummer): 3 Lesungen und
                 // doppelt so viele wie jede ähnliche FIN, damit ein Lesefehler nicht das Nachbarauto trifft
@@ -536,7 +748,6 @@
                 });
                 // ... und zwei verschiedene Rezepte müssen sie gelesen haben (ein Lesefehler, der
                 // in einem Rezept immer gleich auftritt, reicht nicht)
-                const rezepteFuerFin = new Set(stimmen.filter((s) => s.fin === m.fin).map((s) => s.rezept));
                 ok = eigene >= 3 && eigene >= 2 * konkurrenz && rezepteFuerFin.size >= 2;
                 if (!ok) bleiben = false;   // zur Bestätigung ein anderes Rezept probieren
             }
@@ -559,6 +770,6 @@
         sperren = [];
     }
 
-    window.FinOcr = { init, lesen, zuruecksetzen, setBestand, hatBestand, anzahlBestand, kandidaten, pruefzifferOk, naechste, RAHMEN,
+    window.FinOcr = { init, lesen, paddleBereit: () => !!paddle, paddleArt: () => paddleArt, zuruecksetzen, setBestand, hatBestand, anzahlBestand, kandidaten, pruefzifferOk, naechste, RAHMEN,
         letztesBild: () => letztesBild, letzterWinkel: () => letzterWinkel };
 })();

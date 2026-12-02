@@ -1,0 +1,9 @@
+# Richtige Dateitypen für PaddleOCR (Apache). .mjs muss als JavaScript kommen, sonst lädt der Browser es nicht.
+AddType text/javascript .mjs
+AddType application/wasm .wasm
+AddType application/octet-stream .onnx .ort
+<IfModule mod_expires.c>
+  ExpiresActive On
+  ExpiresByType application/wasm "access plus 30 days"
+  ExpiresByType application/octet-stream "access plus 30 days"
+</IfModule>
