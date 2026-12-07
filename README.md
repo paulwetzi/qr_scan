@@ -6,6 +6,14 @@ Web-App zum Erfassen, wo Verkaufsfahrzeuge stehen.
 
 Die QR-Aufkleber enthalten einen IMS-Link (`.../api/qr-analyze.php?autoid=…&fgstnr=…`) mit Base64-kodierter Auto-ID und FIN. Die App liest daraus die FIN, nimmt den aktuellen GPS-Standort dazu und speichert alles in ein Google Sheet. Der komplette Link wird mitgespeichert, `php/fahrzeuge.php` liest daraus die Auto-ID. QR-Codes ohne FIN werden mit ihrem Inhalt gespeichert. Dasselbe Auto wird innerhalb von 20 Sekunden nur einmal gespeichert. Ohne Netz bleiben die Scans auf dem Handy und werden automatisch nachgesendet.
 
+## Offline
+
+Die App funktioniert komplett ohne Netz, sobald sie einmal mit Internet geöffnet wurde: `sw.js` (Service Worker) legt die App, die Texterkennung (Tesseract, PaddleOCR, ca. 50 MB) und den QR-Leser auf dem Handy ab. Ohne Netz startet sie aus diesem Speicher, scannt per QR, FIN und Eingabe weiter (Fahrzeugbestand liegt ebenfalls auf dem Handy), GPS geht auch ohne Internet. Unten steht dann „… noch nicht gesendet (offline – wird automatisch nachgesendet)“; kommt wieder Netz, gehen die Scans von selbst raus. Neue Versionen kommen beim nächsten Öffnen mit Netz. Voraussetzung: Aufruf über **https** (bei GitHub Pages automatisch).
+
+## FIN eingeben
+
+Unter dem Kamerabild: **„FIN eingeben“**. Es reichen die letzten Stellen (z. B. die letzten 5 Ziffern); passende Fahrzeuge aus dem Bestand werden vorgeschlagen (erst die, deren FIN so endet, dann die, die es irgendwo enthalten), antippen speichert mit Auto-ID. Mit „ABC“ gibt es Buchstaben statt Zahlentastatur. Eine ganze FIN, die nicht im Bestand ist, kann trotzdem gespeichert werden (dann ohne Auto-ID). Im Verlauf steht als Quelle „FIN eingegeben“. Optional zeigt die Liste eine Beschreibung (z. B. Marke/Modell), wenn in `gps-sync.php` `AUTOS_INFO_SQL` gesetzt ist.
+
 ## Aufbau
 
 | Teil | Datei | Aufgabe |
@@ -52,7 +60,12 @@ Der IMS-Server greift mit `TOKEN` zu (steht nur im Apps Script und in `gps-sync.
 - `ims/gps-functions.php` ersetzt `api/gps-functions.php`: echtes Luftbild statt Zeichnung, gerade gestellt wie der bisherige Plan (um ca. 36° gedreht, gleiche Umrechnung wie `ims/gelaende.php`), blinkender Punkt, darunter „Letzter Scan“. Bestehende Aufrufe funktionieren unverändert. Das Bild kommt genordet vom Landesamt und wird im Browser per CSS gedreht.
 - Luftbild: Digitales Orthophoto 20 cm der Bayerischen Vermessungsverwaltung (Open Data, kostenlos, CC BY 4.0 – die Quellenangabe unter dem Bild muss stehen bleiben).
 - `ims/gps-luftbild-laden.php` einmal ausführen → speichert das Bild als `api/img/gps-luftbild.jpg` auf dem IMS-Server. Ohne diese Datei lädt der Browser das Bild direkt vom Landesamt.
-- `ims/ansicht-ausschnitt.php`: neuer Block für die Fahrzeugansicht (übergibt `autos_gpsdaten.datetime` als „Letzter Scan“). Eine neue Datenbankspalte ist dafür nicht nötig.
+- `ims/ansicht-ausschnitt.php`: neuer Block für die Fahrzeugansicht (übergibt `autos_gpsdaten.datetime` als „Letzter Scan“ und `autos_gpsdaten.gescanntvon` als „von …“).
+- **Wer gescannt hat:** neue Spalte in `ims.autos_gpsdaten` (einmal ausführen):
+  ```sql
+  ALTER TABLE `ims`.`autos_gpsdaten` ADD COLUMN `gescanntvon` VARCHAR(60) NULL DEFAULT NULL AFTER `userid`;
+  ```
+  `gps-sync.php` trägt dort den Namen aus dem Blatt „Geräte“ ein (auch für schon übernommene Scans nachträglich), die Anzeige wird zu „Letzter Scan: 07.12.2026, 08:15 Uhr (heute) von Max Mustermann“. Ohne die Spalte läuft alles wie bisher, nur ohne Namen. Im Sheet steht der Name im Blatt „Standorte“ in der Spalte „Gescannt von“.
 
 ## IMS-Anbindung
 

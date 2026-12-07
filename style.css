@@ -292,3 +292,119 @@ h1 {
     overflow-wrap: anywhere;
     text-align: center;
 }
+
+/* FIN von Hand eingeben */
+.btn-manuell {
+    display: block;
+    width: 100%;
+    margin: 12px 0 0;
+    padding: 12px;
+    font-size: 16px;
+    font-weight: 600;
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    border-radius: 10px;
+    color: #fff;
+    background: rgba(255, 255, 255, 0.12);
+}
+
+.manuell {
+    margin: 12px 0 0;
+    padding: 12px;
+    border-radius: 12px;
+    background: #fff;
+}
+
+.manuell-zeile {
+    display: flex;
+    gap: 8px;
+}
+
+#manuell-fin {
+    flex: 1;
+    min-width: 0;
+    padding: 12px;
+    font-size: 20px;
+    font-family: ui-monospace, Consolas, monospace;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    border: 2px solid var(--blue);
+    border-radius: 8px;
+}
+
+#manuell-abc,
+#manuell-zu {
+    flex: none;
+    min-width: 48px;
+    padding: 0 10px;
+    font-size: 15px;
+    font-weight: 700;
+    border: 0;
+    border-radius: 8px;
+    color: var(--text);
+    background: #e5e7eb;
+}
+
+.manuell-hinweis {
+    margin: 8px 2px 0;
+    font-size: 14px;
+    color: var(--muted);
+}
+
+.manuell-hinweis:empty {
+    display: none;
+}
+
+.manuell-liste {
+    list-style: none;
+    margin: 8px 0 0;
+    padding: 0;
+}
+
+.manuell-liste li + li {
+    margin-top: 6px;
+}
+
+.manuell-liste button {
+    display: block;
+    width: 100%;
+    padding: 10px 12px;
+    text-align: left;
+    border: 1px solid #d1d5db;
+    border-radius: 8px;
+    background: #f9fafb;
+    color: var(--text);
+}
+
+.manuell-liste button:active {
+    background: #dbeafe;
+}
+
+.manuell-liste .fin {
+    display: block;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 17px;
+    letter-spacing: 0.5px;
+}
+
+.manuell-liste mark {
+    background: #fde68a;
+    color: inherit;
+    font-weight: 700;
+}
+
+.manuell-liste small {
+    display: block;
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.manuell-liste .ohne-bestand {
+    border-style: dashed;
+    border-color: var(--pending);
+}
+
+.btn-manuell[hidden],
+.manuell[hidden] {
+    display: none;
+}

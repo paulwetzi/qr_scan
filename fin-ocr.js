@@ -319,14 +319,39 @@
     let bestandFins = [];
     let bestandIds = [];
 
+    let bestandInfos = [];
     function setBestand(liste) {
-        const fins = [], ids = [];
+        const fins = [], ids = [], infos = [];
         (liste || []).forEach((e) => {
             const fin = String(e[0] || "").toUpperCase().trim();
-            if (VIN_RE.test(fin)) { fins.push(fin); ids.push(e[1] == null ? null : String(e[1])); }
+            if (VIN_RE.test(fin)) {
+                fins.push(fin);
+                ids.push(e[1] == null ? null : String(e[1]));
+                infos.push(e[2] ? String(e[2]) : "");
+            }
         });
         bestandFins = fins;
         bestandIds = ids;
+        bestandInfos = infos;
+    }
+
+    // Für die manuelle Eingabe: Fahrzeuge, deren FIN auf den eingegebenen Text endet
+    // (z. B. die letzten 5 Ziffern), danach solche, die ihn irgendwo enthalten.
+    // O/I/Q gibt es in FINs nicht -> als 0/1/0 lesen.
+    function suche(text, max) {
+        const s = String(text || "").toUpperCase().replace(/[^A-Z0-9]/g, "")
+            .replace(/O/g, "0").replace(/Q/g, "0").replace(/I/g, "1");
+        if (s.length < 3) return [];
+        const ende = [], drin = [];
+        for (let n = 0; n < bestandFins.length; n++) {
+            const f = bestandFins[n];
+            if (f.endsWith(s)) ende.push(n);
+            else if (f.indexOf(s) >= 0) drin.push(n);
+        }
+        return ende.concat(drin).slice(0, max || 8).map((n) => ({
+            fin: bestandFins[n], autoId: bestandIds[n], info: bestandInfos[n] || "",
+            ende: bestandFins[n].endsWith(s), treffer: s
+        }));
     }
 
     function hatBestand() {
@@ -770,6 +795,6 @@
         sperren = [];
     }
 
-    window.FinOcr = { init, lesen, paddleBereit: () => !!paddle, paddleArt: () => paddleArt, zuruecksetzen, setBestand, hatBestand, anzahlBestand, kandidaten, pruefzifferOk, naechste, RAHMEN,
+    window.FinOcr = { init, lesen, suche, paddleBereit: () => !!paddle, paddleArt: () => paddleArt, zuruecksetzen, setBestand, hatBestand, anzahlBestand, kandidaten, pruefzifferOk, naechste, RAHMEN,
         letztesBild: () => letztesBild, letzterWinkel: () => letzterWinkel };
 })();

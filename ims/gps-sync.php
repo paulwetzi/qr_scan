@@ -26,6 +26,11 @@ define('SHEET_TOKEN', 'HIER-EIN-GEHEIMES-WORT-EINTRAGEN');   // wie TOKEN im App
 // Benutzer-ID, unter der die Scans in autos_gpsdaten.userid eingetragen werden
 define('SCANNER_USERID', 0);
 
+// Spalte für den Namen, wer gescannt hat (Name aus dem Blatt "Geräte"). Anlegen mit:
+//   ALTER TABLE `ims`.`autos_gpsdaten` ADD COLUMN `gescanntvon` VARCHAR(60) NULL DEFAULT NULL AFTER `userid`;
+// Solange es die Spalte nicht gibt, wird der Name einfach weggelassen.
+define('SCANNER_SPALTE', 'gescanntvon');
+
 // true = wie update-geolocation.php nur Positionen auf dem Grundstück übernehmen
 define('NUR_GRUNDSTUECK', true);
 
@@ -36,6 +41,10 @@ define('AUTOS_FIN_SPALTE',  'fgstnr');   // Spalte mit der Fahrgestellnummer –
 // Nur Fahrzeuge, die in den letzten 2 Jahren eingegangen sind (Eingangsdatum ist DATE).
 // Leer = alle mit FIN. Gibt es dieselbe FIN mehrfach, gilt die höchste (neueste) Auto-ID.
 define('BESTAND_BEDINGUNG', "`eingangsdatum` >= DATE_SUB(CURDATE(), INTERVAL 2 YEAR)");
+// Optional: kurze Beschreibung, die die App bei der manuellen FIN-Eingabe neben den Vorschlägen
+// anzeigt (SQL-Ausdruck auf AUTOS_TABELLE), z. B. "CONCAT_WS(' ', `marke`, `modell`, `farbe`)".
+// Leer = nur FIN und Auto-ID.
+define('AUTOS_INFO_SQL', '');
 
 // Grenzen des Grundstücks = Bereich der Luftbild-Karte (aus gps-functions.php)
 require_once dirname(__FILE__) . '/gps-functions.php';
@@ -118,7 +127,9 @@ function gps_sync_anfrage($url, $post = null) {
 // ---------- Fahrzeugbestand aus dem IMS (FIN -> neueste Auto-ID) ----------
 
 $bestand = array();
-$sql = "SELECT `" . AUTOS_ID_SPALTE . "` AS id, `" . AUTOS_FIN_SPALTE . "` AS fin FROM " . AUTOS_TABELLE .
+$bestand_info = array();
+$sql = "SELECT `" . AUTOS_ID_SPALTE . "` AS id, `" . AUTOS_FIN_SPALTE . "` AS fin" .
+       (AUTOS_INFO_SQL != '' ? ", (" . AUTOS_INFO_SQL . ") AS info" : '') . " FROM " . AUTOS_TABELLE .
        " WHERE `" . AUTOS_FIN_SPALTE . "` <> ''" . (BESTAND_BEDINGUNG != '' ? " AND (" . BESTAND_BEDINGUNG . ")" : '') .
        " ORDER BY `" . AUTOS_ID_SPALTE . "`";
 $res = mysql_query($sql);
@@ -127,6 +138,10 @@ if ($res) {
         $fin = gps_sync_fin($r['fin']);
         if ($fin !== null && ctype_digit((string)$r['id'])) {
             $bestand[$fin] = (string)$r['id'];   // spätere (höhere) Auto-ID überschreibt
+            if (isset($r['info'])) {
+                // IMS speichert ISO-8859-1, das Sheet will UTF-8
+                $bestand_info[$fin] = substr(trim(utf8_encode((string)$r['info'])), 0, 80);
+            }
         }
     }
 } else {
@@ -137,7 +152,7 @@ if ($res) {
 if (count($bestand)) {
     $liste = array();
     foreach ($bestand as $fin => $id) {
-        $liste[] = array($fin, $id);
+        $liste[] = isset($bestand_info[$fin]) && $bestand_info[$fin] !== '' ? array($fin, $id, $bestand_info[$fin]) : array($fin, $id);
     }
     $hash = md5(json_encode($liste));
     $merker = rtrim(sys_get_temp_dir(), '/\\') . '/gps-sync-bestand.md5';
@@ -169,6 +184,13 @@ if (!is_array($daten) || empty($daten['ok'])) {
 }
 
 // ---------- In autos_gpsdaten eintragen ----------
+
+// Gibt es die Spalte für "gescannt von" schon?
+$mit_scanner = false;
+if (SCANNER_SPALTE != '') {
+    $res = mysql_query("SHOW COLUMNS FROM `ims`.`autos_gpsdaten` LIKE '" . mysql_real_escape_string(SCANNER_SPALTE) . "'");
+    $mit_scanner = ($res && mysql_num_rows($res) > 0);
+}
 
 $neu = 0;
 $schon_da = 0;
@@ -204,15 +226,29 @@ foreach ($daten['fahrzeuge'] as $f) {
     $zeit = gps_sync_zeit(isset($f['zuletztGescannt']) ? $f['zuletztGescannt'] : '');
     if ($zeit === null) continue;
 
+    // Name aus dem Sheet (UTF-8) -> IMS (ISO-8859-1)
+    $von = isset($f['gescanntVon']) ? substr(trim(utf8_decode((string)$f['gescanntVon'])), 0, 60) : '';
+
     $sql = "SELECT 1 FROM `ims`.`autos_gpsdaten` WHERE autoid = " . (int)$autoid .
            " AND `datetime` = '" . mysql_real_escape_string($zeit) . "' LIMIT 1;";
     $res = mysql_query($sql);
-    if ($res && mysql_fetch_array($res)) { $schon_da++; continue; }
+    if ($res && mysql_fetch_array($res)) {
+        // schon übernommen; fehlt noch der Name (Spalte erst später angelegt), nachtragen
+        if ($mit_scanner && $von !== '') {
+            mysql_query("UPDATE `ims`.`autos_gpsdaten` SET `" . SCANNER_SPALTE . "` = '" . mysql_real_escape_string($von) . "'" .
+                        " WHERE autoid = " . (int)$autoid . " AND `datetime` = '" . mysql_real_escape_string($zeit) . "'" .
+                        " AND (`" . SCANNER_SPALTE . "` IS NULL OR `" . SCANNER_SPALTE . "` = '')");
+        }
+        $schon_da++;
+        continue;
+    }
 
     $la = gps_sync_zahl($lat);
     $lo = gps_sync_zahl($lng);
-    $sql = "INSERT INTO `ims`.`autos_gpsdaten` (`autoid`, `datetime`, `userid`, `latitude_raw`, `longitude_raw`, `coordinates`) " .
+    $sql = "INSERT INTO `ims`.`autos_gpsdaten` (`autoid`, `datetime`, `userid`, " .
+           ($mit_scanner ? "`" . SCANNER_SPALTE . "`, " : '') . "`latitude_raw`, `longitude_raw`, `coordinates`) " .
            "VALUES ('" . (int)$autoid . "', '" . mysql_real_escape_string($zeit) . "', '" . (int)SCANNER_USERID . "', " .
+           ($mit_scanner ? ($von !== '' ? "'" . mysql_real_escape_string($von) . "'" : "NULL") . ", " : '') .
            "'" . $la . "', '" . $lo . "', POINT(" . $la . ", " . $lo . "));";
     if (mysql_query($sql)) {
         $neu++;

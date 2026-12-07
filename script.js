@@ -1,6 +1,8 @@
 // Fahrzeug-Scanner
 // Ablauf: Handy hinhalten -> QR-Code oder FIN (Windschutzscheibe) erkannt -> grünes Blinken -> nächstes Auto.
-// Keine Eingaben nötig. GPS läuft im Hintergrund mit, gespeichert wird ins Google Sheet.
+// Keine Eingaben nötig (FIN kann aber auch von Hand eingegeben werden). GPS läuft im Hintergrund mit,
+// gespeichert wird ins Google Sheet. Funktioniert auch offline (sw.js): Scans bleiben auf dem Handy
+// und werden gesendet, sobald wieder Netz da ist.
 
 const CONFIG = window.QR_SCAN_CONFIG || {};
 const GERAET = window.qrScanGeraet;
@@ -181,7 +183,8 @@ async function speichereScan(e) {
     const vin = e.vin;
     const autoid = e.autoid;
     const label = (vin.length > 40 ? vin.slice(0, 40) + "…" : vin) + (autoid ? "\nID " + autoid : "") +
-        (e.quelle === "fin" && !e.geprueft ? "\n(ungeprüft)" : "");
+        (e.quelle !== "qr" && !e.geprueft ? "\n(nicht im Bestand)" : "") +
+        (navigator.onLine ? "" : "\n(offline – wird später gesendet)");
     feedback("✓ " + label);
 
     const scan = {
@@ -286,6 +289,12 @@ function render() {
             idEl.textContent = " ID " + aid;
             vin.appendChild(idEl);
         }
+        if (s.quelle === "manuell") {
+            const q = document.createElement("small");
+            q.className = "quelle" + (s.geprueft ? "" : " ungeprueft");
+            q.textContent = s.geprueft ? " eingegeben" : " eingegeben, nicht im Bestand";
+            vin.appendChild(q);
+        }
         if (s.quelle === "fin") {
             const q = document.createElement("small");
             q.className = "quelle" + (s.geprueft ? "" : " ungeprueft");
@@ -313,7 +322,8 @@ function render() {
     let text = countToday + (countToday === 1 ? " Auto" : " Autos") + " heute";
     if (!CONFIG.sheetUrl) text += " · nur lokal (kein Sheet eingetragen)";
     else if (pending) text += " · " + pending + " noch nicht gesendet";
-    if (sendError && pending) text += " (" + sendError + ")";
+    if (pending && !navigator.onLine) text += " (offline – wird automatisch nachgesendet)";
+    else if (sendError && pending) text += " (" + sendError + ")";
     $("info").textContent = text;
 }
 
@@ -675,7 +685,8 @@ async function unlockApp() {
         startGps();
         setupWorker();
         await setupNativeDetector();
-        window.addEventListener("online", flush);
+        window.addEventListener("online", () => { render(); flush(); ladeBestand(); });
+        window.addEventListener("offline", render);
         setInterval(flush, 20000);
         ladeBestand();
         setInterval(ladeBestand, 6 * 3600 * 1000);
@@ -698,6 +709,7 @@ document.addEventListener("DOMContentLoaded", () => {
     $("btn-zoom").addEventListener("click", toggleZoom);
     $("gate-btn").addEventListener("click", requestAccess);
     $("gate-name").addEventListener("keydown", (e) => { if (e.key === "Enter") requestAccess(); });
+    setupManuell();
 
     // Handy gesperrt / App gewechselt: Kamera aus, beim Zurückkommen wieder an
     document.addEventListener("visibilitychange", () => {
@@ -736,4 +748,120 @@ async function checkStatusRevoked() {
             showGate("Dieses Gerät ist nicht mehr freigegeben. Bitte neu anfragen.", true);
         }
     } catch (e) { /* offline – weiter scannen, Scans werden später gesendet */ }
+}
+
+// ---------- FIN von Hand eingeben ----------
+// Es reichen die letzten Stellen (z. B. 5 Ziffern): passende Fahrzeuge aus dem Bestand werden
+// vorgeschlagen, antippen speichert. Eine volle FIN, die nicht im Bestand ist, kann trotzdem
+// gespeichert werden (dann ohne Auto-ID, Hinweis "nicht im Bestand").
+
+const FIN_VOLL = /^[A-HJ-NPR-Z0-9]{17}$/;
+
+function setupManuell() {
+    const feld = $("manuell-fin");
+    $("btn-manuell").addEventListener("click", () => {
+        $("manuell").hidden = false;
+        $("btn-manuell").hidden = true;
+        feld.value = "";
+        zeigeVorschlaege();
+        feld.focus();
+    });
+    $("manuell-zu").addEventListener("click", schliesseManuell);
+    $("manuell-abc").addEventListener("click", () => {
+        const zahlen = feld.getAttribute("inputmode") !== "numeric";
+        feld.setAttribute("inputmode", zahlen ? "numeric" : "text");
+        $("manuell-abc").textContent = zahlen ? "ABC" : "123";
+        feld.blur();
+        setTimeout(() => feld.focus(), 50);
+    });
+    feld.addEventListener("input", zeigeVorschlaege);
+    feld.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+            const erster = $("manuell-liste").querySelector("button");
+            if (erster && $("manuell-liste").children.length === 1) erster.click();
+        } else if (e.key === "Escape") schliesseManuell();
+    });
+}
+
+function schliesseManuell() {
+    $("manuell").hidden = true;
+    $("btn-manuell").hidden = false;
+    $("manuell-fin").value = "";
+    $("manuell-fin").blur();
+}
+
+function eingabeText() {
+    return $("manuell-fin").value.toUpperCase().replace(/[^A-Z0-9]/g, "")
+        .replace(/O/g, "0").replace(/Q/g, "0").replace(/I/g, "1");
+}
+
+function zeigeVorschlaege() {
+    const s = eingabeText();
+    const liste = $("manuell-liste");
+    const hinweis = $("manuell-hinweis");
+    liste.textContent = "";
+    const mitBestand = window.FinOcr && FinOcr.hatBestand();
+
+    if (!mitBestand) {
+        hinweis.textContent = "Fahrzeugbestand noch nicht geladen – bitte die ganze FIN (17 Zeichen) eingeben.";
+    } else if (s.length < 3) {
+        hinweis.textContent = "Letzte Stellen der FIN eingeben (mind. 3, besser 5).";
+    } else {
+        hinweis.textContent = "";
+    }
+
+    const treffer = mitBestand ? FinOcr.suche(s, 8) : [];
+    treffer.forEach((t) => {
+        const li = document.createElement("li");
+        const b = document.createElement("button");
+        b.type = "button";
+        const fin = document.createElement("span");
+        fin.className = "fin";
+        const pos = t.ende ? t.fin.length - t.treffer.length : t.fin.indexOf(t.treffer);
+        fin.append(t.fin.slice(0, pos));
+        const m = document.createElement("mark");
+        m.textContent = t.fin.slice(pos, pos + t.treffer.length);
+        fin.append(m, t.fin.slice(pos + t.treffer.length));
+        const zusatz = document.createElement("small");
+        zusatz.textContent = (t.autoId ? "ID " + t.autoId : "") + (t.info ? " · " + t.info : "");
+        b.append(fin, zusatz);
+        b.addEventListener("click", () => {
+            speichereScan({ vin: t.fin, autoid: t.autoId || null, link: "", quelle: "manuell", geprueft: true });
+            schliesseManuell();
+        });
+        li.appendChild(b);
+        liste.appendChild(li);
+    });
+
+    if (mitBestand && s.length >= 3 && !treffer.length) {
+        hinweis.textContent = "Kein passendes Fahrzeug im Bestand.";
+    }
+    // Volle FIN, die nicht im Bestand steht: trotzdem speichern können
+    if (FIN_VOLL.test(s) && !treffer.some((t) => t.fin === s)) {
+        const li = document.createElement("li");
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "ohne-bestand";
+        const fin = document.createElement("span");
+        fin.className = "fin";
+        fin.textContent = s;
+        const zusatz = document.createElement("small");
+        zusatz.textContent = mitBestand ? "nicht im Bestand – trotzdem speichern" : "speichern";
+        b.append(fin, zusatz);
+        b.addEventListener("click", () => {
+            speichereScan({ vin: s, autoid: null, link: "", quelle: "manuell", geprueft: false });
+            schliesseManuell();
+        });
+        li.appendChild(b);
+        liste.appendChild(li);
+    }
+}
+
+// Offline-Betrieb (sw.js) – nur über https bzw. localhost möglich
+if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+        navigator.serviceWorker.register("sw.js").catch((e) => console.warn("Offline-Speicher nicht verfügbar:", e));
+        // Bitten, dass der Browser die Dateien nicht bei Platzmangel löscht
+        if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    });
 }

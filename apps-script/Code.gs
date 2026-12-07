@@ -13,7 +13,7 @@
  * POST  {geraet, scans:[...]}              -> Scans speichern (nur freigegebene Geräte)
  * GET   ?token=...  oder  ?geraet=...      -> Liste aller Fahrzeuge mit letztem Standort (JSON)
  * GET   ... &bestand=1 [&stand=...]          -> Fahrzeugbestand FIN -> Auto-ID (für das FIN-Lesen der App)
- * POST  {aktion:"bestand", token, stand, fahrzeuge:[[fin, autoId], ...]}
+ * POST  {aktion:"bestand", token, stand, fahrzeuge:[[fin, autoId, info?], ...]}
  *                                          -> IMS (gps-sync.php) schickt den aktuellen Bestand
  *
  * Tabellenblätter werden automatisch angelegt:
@@ -33,9 +33,9 @@ const GERAETE = "Geräte";
 const BESTAND = "Bestand";
 // Standorte: eine Zeile pro Auto-ID (dieselbe FIN kann im IMS unter mehreren Auto-IDs angelegt sein).
 // Codes ohne Auto-ID werden über die FIN geführt.
-const HEAD_STANDORTE = ["Auto-ID", "FIN", "Latitude", "Longitude", "Genauigkeit (m)", "Zuletzt gescannt", "Karte", "Link"];
+const HEAD_STANDORTE = ["Auto-ID", "FIN", "Latitude", "Longitude", "Genauigkeit (m)", "Zuletzt gescannt", "Karte", "Link", "Gescannt von"];
 const HEAD_VERLAUF = ["Scan-ID", "FIN", "Latitude", "Longitude", "Genauigkeit (m)", "Gescannt am", "Link", "Gerät", "Auto-ID", "Quelle"];
-const HEAD_BESTAND = ["FIN", "Auto-ID"];
+const HEAD_BESTAND = ["FIN", "Auto-ID", "Info"];
 const HEAD_GERAETE = ["Geräte-ID", "Name", "Angefragt am", "Freigegeben", "Zuletzt aktiv"];
 
 const MAX_OFFENE_ANFRAGEN = 30;   // Schutz gegen massenhaft Anmeldungen
@@ -91,7 +91,8 @@ function doGet(e) {
       genauigkeit: r[4] === "" ? null : r[4],
       zuletztGescannt: r[5] instanceof Date ? r[5].toISOString() : r[5],
       karte: r[6],
-      link: r[7]
+      link: r[7],
+      gescanntVon: r[8] || ""
     }));
 
   return json({ ok: true, anzahl: fahrzeuge.length, fahrzeuge: fahrzeuge });
@@ -172,7 +173,7 @@ function speichereScans(scans, geraeteName) {
     const link = String(s.link || "").slice(0, 500);
     // Auto-ID: vom Handy, aus dem QR-Link oder (bei gelesener FIN) aus dem Bestand
     const autoId = gueltigeAutoId(s.autoId) || autoIdAusLink(link) || autoIdAusBestand(fin) || "";
-    const quelle = s.quelle === "fin" ? "FIN gelesen" : "QR";
+    const quelle = s.quelle === "fin" ? "FIN gelesen" : s.quelle === "manuell" ? "FIN eingegeben" : "QR";
     const time = new Date(s.gescanntAm || Date.now());
     const lat = numOrEmpty(s.latitude);
     const lng = numOrEmpty(s.longitude);
@@ -185,7 +186,7 @@ function speichereScans(scans, geraeteName) {
 
     // Standort nur übernehmen, wenn GPS vorhanden und der Scan neuer ist
     if (lat !== "" && lng !== "") {
-      setzeStandort(standorte, zeilen, [autoId, fin, lat, lng, acc, time, kartenLink(lat, lng), link]);
+      setzeStandort(standorte, zeilen, [autoId, fin, lat, lng, acc, time, kartenLink(lat, lng), link, geraeteName]);
     }
     saved.push(s.id);
   });
@@ -235,7 +236,8 @@ function speichereBestand(data) {
   (Array.isArray(data.fahrzeuge) ? data.fahrzeuge : []).forEach((e) => {
     const fin = String((e && e[0]) || "").toUpperCase().trim();
     const id = gueltigeAutoId(e && e[1]);
-    if (/^[A-HJ-NPR-Z0-9]{17}$/.test(fin) && id) zeilen.push([fin, id]);
+    const info = String((e && e[2]) || "").trim().slice(0, 80);
+    if (/^[A-HJ-NPR-Z0-9]{17}$/.test(fin) && id) zeilen.push([fin, id, info]);
   });
   const sh = sheet(BESTAND, HEAD_BESTAND);
   if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, HEAD_BESTAND.length).clearContent();
@@ -252,9 +254,10 @@ function speichereBestand(data) {
 function leseBestand() {
   const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(BESTAND);
   if (!sh || sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues()
+  const spalten = Math.min(3, Math.max(2, sh.getLastColumn()));
+  return sh.getRange(2, 1, sh.getLastRow() - 1, spalten).getValues()
     .filter((r) => r[0] && r[1] !== "")
-    .map((r) => [String(r[0]), String(r[1])]);
+    .map((r) => (r[2] ? [String(r[0]), String(r[1]), String(r[2])] : [String(r[0]), String(r[1])]));
 }
 
 // Antwort für die App; mit ?stand=... nur dann die ganze Liste, wenn sie sich geändert hat
@@ -308,7 +311,27 @@ function standorteBlatt() {
     baueStandorteAusVerlauf(neu);
     return neu;
   }
-  return sheet(STANDORTE, HEAD_STANDORTE);
+  const ohneName = alt && alt.getLastColumn() < HEAD_STANDORTE.length;
+  const sh = sheet(STANDORTE, HEAD_STANDORTE);
+  if (ohneName) fuelleGescanntVon(sh);   // Spalte "Gescannt von" neu: einmal aus dem Verlauf nachtragen
+  return sh;
+}
+
+function fuelleGescanntVon(standorte) {
+  const last = standorte.getLastRow();
+  const verlauf = sheet(VERLAUF, HEAD_VERLAUF);
+  if (last < 2 || verlauf.getLastRow() < 2) return;
+  const neueste = {};
+  verlauf.getRange(2, 1, verlauf.getLastRow() - 1, HEAD_VERLAUF.length).getValues().forEach((r) => {
+    const time = r[5] instanceof Date ? r[5].getTime() : 0;
+    const key = schluessel(gueltigeAutoId(r[8]) || autoIdAusLink(String(r[6] || "")) || "", String(r[1] || ""));
+    if (!neueste[key] || time >= neueste[key].time) neueste[key] = { time: time, name: String(r[7] || "") };
+  });
+  const werte = standorte.getRange(2, 1, last - 1, 2).getValues().map((r) => {
+    const n = neueste[schluessel(r[0], r[1])];
+    return [n ? n.name : ""];
+  });
+  standorte.getRange(2, HEAD_STANDORTE.length, last - 1, 1).setValues(werte);
 }
 
 function baueStandorteAusVerlauf(standorte) {
@@ -327,7 +350,7 @@ function baueStandorteAusVerlauf(standorte) {
     const autoId = gueltigeAutoId(r[8]) || autoIdAusLink(link) || "";
     const key = schluessel(autoId, fin);
     if (!neueste[key] || time.getTime() >= neueste[key][5].getTime()) {
-      neueste[key] = [autoId, fin, lat, lng, numOrEmpty(r[4]), time, kartenLink(lat, lng), link];
+      neueste[key] = [autoId, fin, lat, lng, numOrEmpty(r[4]), time, kartenLink(lat, lng), link, String(r[7] || "")];
     }
   });
   const rows = Object.keys(neueste).map((k) => neueste[k]);

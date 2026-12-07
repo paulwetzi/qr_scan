@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#1980f6">
-    <link rel="stylesheet" href="style.css?v=13">
+    <link rel="stylesheet" href="style.css?v=14">
     <title>Fahrzeug-Scanner</title>
 </head>
 
@@ -35,6 +35,19 @@
             <button id="btn-start" hidden>Kamera starten</button>
         </div>
 
+        <button id="btn-manuell" class="btn-manuell" type="button">⌨ FIN eingeben</button>
+        <section id="manuell" class="manuell" hidden>
+            <div class="manuell-zeile">
+                <input id="manuell-fin" type="text" inputmode="numeric" autocomplete="off" autocorrect="off"
+                       autocapitalize="characters" spellcheck="false" maxlength="17"
+                       placeholder="Letzte Stellen der FIN, z. B. 55651">
+                <button id="manuell-abc" type="button" title="Tastatur mit Buchstaben">ABC</button>
+                <button id="manuell-zu" type="button" aria-label="Schließen">✕</button>
+            </div>
+            <p id="manuell-hinweis" class="manuell-hinweis"></p>
+            <ul id="manuell-liste" class="manuell-liste"></ul>
+        </section>
+
         <p id="info" class="info"></p>
 
         <section class="history">
@@ -44,10 +57,10 @@
         </div>
     </main>
 
-    <script src="lib/tesseract/tesseract.min.js?v=13"></script>
-    <script src="fin-ocr.js?v=13"></script>
-    <script src="config.js?v=13"></script>
-    <script src="script.js?v=13"></script>
+    <script src="lib/tesseract/tesseract.min.js?v=14"></script>
+    <script src="fin-ocr.js?v=14"></script>
+    <script src="config.js?v=14"></script>
+    <script src="script.js?v=14"></script>
 </body>
 
 </html>

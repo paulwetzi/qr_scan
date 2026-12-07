@@ -6,6 +6,7 @@
  * Ersetzt api/gps-functions.php. Bestehende Aufrufe funktionieren weiter:
  *   wt_display_auto_gps($breite, $hoehe, $lat, $lon, $debug, $relativeurl [, $letzterscan])
  *   $letzterscan = Zeitpunkt aus autos_gpsdaten.datetime (optional)
+ *   $gescanntvon = Name aus autos_gpsdaten.gescanntvon (optional)
  *
  * Luftbild: Digitales Orthophoto 20 cm (DOP20) der Bayerischen Vermessungsverwaltung,
  * Open Data, Lizenz CC BY 4.0 -> die Quellenangabe unter dem Bild muss bleiben.
@@ -125,8 +126,8 @@ function wt_gps_luftbild_css_matrix($sx, $sy) {
 	return 'matrix(' . implode(',', $teile) . ')';
 }
 
-// "Letzter Scan: 04.11.2026, 09:15 Uhr (vor 3 Tagen)"
-function wt_gps_letzter_scan_text($wtletzterscan) {
+// "Letzter Scan: 04.11.2026, 09:15 Uhr (vor 3 Tagen) von Max Mustermann"
+function wt_gps_letzter_scan_text($wtletzterscan, $wtgescanntvon = '') {
 	if ($wtletzterscan == '') return '';
 	$ts = strtotime($wtletzterscan);
 	if (!$ts) return '';
@@ -136,7 +137,8 @@ function wt_gps_letzter_scan_text($wtletzterscan) {
 	else if ($tage == 1) $alter = 'gestern';
 	else                 $alter = 'vor ' . $tage . ' Tagen';
 
-	return '<b>Letzter Scan:</b> ' . date('d.m.Y', $ts) . ', ' . date('H:i', $ts) . ' Uhr (' . $alter . ')';
+	$von = trim((string)$wtgescanntvon) != '' ? ' von ' . htmlspecialchars(trim($wtgescanntvon), ENT_QUOTES, 'ISO-8859-1') : '';
+	return '<b>Letzter Scan:</b> ' . date('d.m.Y', $ts) . ', ' . date('H:i', $ts) . ' Uhr (' . $alter . ')' . $von;
 }
 
 function wt_gps_css() {
@@ -169,7 +171,7 @@ function wt_gps_css() {
 </style>';
 }
 
-function wt_display_auto_gps($wtgpsmapwidth, $wtgpsmapheight, $wtlatitude, $wtlongitude, $wtdebug = 0, $wtrelativeurl = '', $wtletzterscan = '') {
+function wt_display_auto_gps($wtgpsmapwidth, $wtgpsmapheight, $wtlatitude, $wtlongitude, $wtdebug = 0, $wtrelativeurl = '', $wtletzterscan = '', $wtgescanntvon = '') {
 
 	$p = null;
 
@@ -183,7 +185,7 @@ function wt_display_auto_gps($wtgpsmapwidth, $wtgpsmapheight, $wtlatitude, $wtlo
 	}
 
 	wt_gps_css();
-	$scantext = wt_gps_letzter_scan_text($wtletzterscan);
+	$scantext = wt_gps_letzter_scan_text($wtletzterscan, $wtgescanntvon);
 
 	if ($p === null) {
 		if ($scantext != '') {
