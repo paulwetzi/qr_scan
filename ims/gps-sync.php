@@ -44,7 +44,7 @@ define('BESTAND_BEDINGUNG', "`eingangsdatum` >= DATE_SUB(CURDATE(), INTERVAL 2 Y
 // Optional: kurze Beschreibung, die die App bei der manuellen FIN-Eingabe neben den Vorschlägen
 // anzeigt (SQL-Ausdruck auf AUTOS_TABELLE), z. B. "CONCAT_WS(' ', `marke`, `modell`, `farbe`)".
 // Leer = nur FIN und Auto-ID.
-define('AUTOS_INFO_SQL', '');
+define('AUTOS_INFO_SQL', "CONCAT_WS(' ', `hersteller`, `modell`)");
 
 // Grenzen des Grundstücks = Bereich der Luftbild-Karte (aus gps-functions.php)
 require_once dirname(__FILE__) . '/gps-functions.php';
