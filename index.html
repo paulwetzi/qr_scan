@@ -5,7 +5,13 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#1980f6">
-    <link rel="stylesheet" href="style.css?v=14">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="icon" href="icon-192.png">
+    <link rel="apple-touch-icon" href="icon-192.png">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="Fahrzeug-Scanner">
+    <link rel="stylesheet" href="style.css?v=15">
     <title>Fahrzeug-Scanner</title>
 </head>
 
@@ -31,6 +37,7 @@
             <div id="reader"></div>
             <div id="fin-rahmen" aria-hidden="true"></div>
             <div id="fin-hinweis"></div>
+            <div id="gps-anzeige" class="gps-keins">GPS sucht …</div>
             <button id="btn-zoom" type="button" hidden>1×</button>
             <button id="btn-start" hidden>Kamera starten</button>
         </div>
@@ -49,6 +56,7 @@
         </section>
 
         <p id="info" class="info"></p>
+        <p id="offline-status" class="offline-status"></p>
 
         <section class="history">
             <h2>Zuletzt gescannt</h2>
@@ -57,10 +65,10 @@
         </div>
     </main>
 
-    <script src="lib/tesseract/tesseract.min.js?v=14"></script>
-    <script src="fin-ocr.js?v=14"></script>
-    <script src="config.js?v=14"></script>
-    <script src="script.js?v=14"></script>
+    <script src="lib/tesseract/tesseract.min.js?v=15"></script>
+    <script src="fin-ocr.js?v=15"></script>
+    <script src="config.js?v=15"></script>
+    <script src="script.js?v=15"></script>
 </body>
 
 </html>

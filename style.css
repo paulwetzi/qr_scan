@@ -408,3 +408,38 @@ h1 {
 .manuell[hidden] {
     display: none;
 }
+
+/* GPS-Anzeige im Kamerabild */
+#gps-anzeige {
+    position: absolute;
+    left: 10px;
+    bottom: 10px;
+    padding: 6px 10px;
+    border-radius: 999px;
+    font-size: 14px;
+    font-weight: 700;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.55);
+    pointer-events: none;
+}
+
+#gps-anzeige.gps-gut { background: rgba(22, 163, 74, 0.9); }
+#gps-anzeige.gps-mittel { background: rgba(245, 158, 11, 0.95); }
+#gps-anzeige.gps-schlecht { background: rgba(220, 38, 38, 0.9); }
+
+#toast.warnung {
+    background: rgba(180, 83, 9, 0.95);
+    font-size: 16px;
+}
+
+.gps-grob {
+    color: #dc2626;
+    font-weight: 700;
+}
+
+.offline-status {
+    margin: -6px 0 12px;
+    text-align: center;
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.8);
+}

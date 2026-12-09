@@ -6,9 +6,13 @@ Web-App zum Erfassen, wo Verkaufsfahrzeuge stehen.
 
 Die QR-Aufkleber enthalten einen IMS-Link (`.../api/qr-analyze.php?autoid=…&fgstnr=…`) mit Base64-kodierter Auto-ID und FIN. Die App liest daraus die FIN, nimmt den aktuellen GPS-Standort dazu und speichert alles in ein Google Sheet. Der komplette Link wird mitgespeichert, `php/fahrzeuge.php` liest daraus die Auto-ID. QR-Codes ohne FIN werden mit ihrem Inhalt gespeichert. Dasselbe Auto wird innerhalb von 20 Sekunden nur einmal gespeichert. Ohne Netz bleiben die Scans auf dem Handy und werden automatisch nachgesendet.
 
+## GPS-Genauigkeit
+
+Im Kamerabild unten links steht die aktuelle Genauigkeit: **grün** (±12 m oder besser), **orange** (bis ±25 m), **rot** (gröber). Beim Scan nimmt die App den genauesten Standort aus den Sekunden kurz vor bis kurz nach dem Scan und wartet bei grobem Signal bis zu 10 s auf einen besseren (höchstens bis zum nächsten Scan). Bleibt er gröber als ±25 m, kommt ein oranger Hinweis „Standort ungenau – nochmal scannen“; dasselbe Auto kann dann sofort nochmal gescannt werden, der neuere Scan gilt. Im Verlauf steht bei solchen Scans „±… m“ in Rot. Grobe Werte kommen vor allem direkt nach dem Öffnen der App (das GPS braucht ein paar Sekunden) und zwischen hohen Gebäuden.
+
 ## Offline
 
-Die App funktioniert komplett ohne Netz, sobald sie einmal mit Internet geöffnet wurde: `sw.js` (Service Worker) legt die App, die Texterkennung (Tesseract, PaddleOCR, ca. 50 MB) und den QR-Leser auf dem Handy ab. Ohne Netz startet sie aus diesem Speicher, scannt per QR, FIN und Eingabe weiter (Fahrzeugbestand liegt ebenfalls auf dem Handy), GPS geht auch ohne Internet. Unten steht dann „… noch nicht gesendet (offline – wird automatisch nachgesendet)“; kommt wieder Netz, gehen die Scans von selbst raus. Neue Versionen kommen beim nächsten Öffnen mit Netz. Voraussetzung: Aufruf über **https** (bei GitHub Pages automatisch).
+Die App funktioniert komplett ohne Netz, sobald sie einmal mit Internet geöffnet wurde und unten „Offline-Start bereit ✓“ steht (dauert nach dem ersten Öffnen nur Sekunden; danach wird noch die Texterkennung im Hintergrund gespeichert, Fortschritt steht dabei). Am besten über das Browser-Menü „Zum Startbildschirm hinzufügen“ bzw. „App installieren“ als App ablegen, dann startet sie wie eine normale App und der Browser löscht die gespeicherten Dateien nicht so leicht. `sw.js` (Service Worker) legt die App, die Texterkennung (Tesseract, PaddleOCR, ca. 50 MB) und den QR-Leser auf dem Handy ab. Ohne Netz startet sie aus diesem Speicher, scannt per QR, FIN und Eingabe weiter (Fahrzeugbestand liegt ebenfalls auf dem Handy), GPS geht auch ohne Internet. Unten steht dann „… noch nicht gesendet (offline – wird automatisch nachgesendet)“; kommt wieder Netz, gehen die Scans von selbst raus. Neue Versionen kommen beim nächsten Öffnen mit Netz. Voraussetzung: Aufruf über **https** (bei GitHub Pages automatisch).
 
 ## FIN eingeben
 

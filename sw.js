@@ -4,12 +4,15 @@
 //  - alles andere (Dateien mit ?v=…, Bibliotheken): aus dem Speicher, sonst aus dem Netz und merken
 // Bei einer neuen App-Version VERSION hochzählen (gleiche Zahl wie ?v= in index.html).
 
-const VERSION = "14";
+const VERSION = "15";
 const KERN = "qr-scan-kern-" + VERSION;
 const LIB = "qr-scan-lib-1";   // große Bibliotheken, bleiben über App-Versionen hinweg
 
 const KERN_DATEIEN = [
     "./",
+    "index.html",
+    "manifest.webmanifest",
+    "icon-192.png",
     "style.css?v=" + VERSION,
     "lib/tesseract/tesseract.min.js?v=" + VERSION,
     "fin-ocr.js?v=" + VERSION,
@@ -34,22 +37,48 @@ const LIB_DATEIEN = [
     "lib/paddle/modelle/ppocrv5_dict.txt"
 ];
 
+// Installieren: nur die kleine App selbst (schnell, damit der Offline-Start sofort klappt).
+// Jede Datei einzeln – fehlt eine auf dem Server, geht der Rest trotzdem.
 self.addEventListener("install", (event) => {
     event.waitUntil((async () => {
         const kern = await caches.open(KERN);
-        await kern.addAll(KERN_DATEIEN);
-        // Bibliotheken: nur was noch fehlt; ein Fehler (z. B. schlechtes Netz) bricht nichts ab,
-        // die Datei wird dann beim ersten Gebrauch gemerkt
-        const lib = await caches.open(LIB);
-        for (const datei of LIB_DATEIEN) {
+        await Promise.all(KERN_DATEIEN.map(async (datei) => {
             try {
-                if (await lib.match(datei)) continue;
-                const res = await fetch(datei);
-                if (res.ok) await lib.put(datei, res);
-            } catch (e) { /* später */ }
-        }
+                const res = await fetch(datei, { cache: "reload" });
+                if (res.ok) await kern.put(datei, res);
+            } catch (e) { /* beim nächsten Mal */ }
+        }));
         await self.skipWaiting();
     })());
+});
+
+// Große Bibliotheken (Texterkennung, ~50 MB) danach im Hintergrund; die Seite stößt das an
+// und fragt den Stand ab ("status").
+async function vorladen() {
+    const lib = await caches.open(LIB);
+    for (const datei of LIB_DATEIEN) {
+        try {
+            if (await lib.match(datei)) continue;
+            const res = await fetch(datei);
+            if (res.ok) await lib.put(datei, res);
+        } catch (e) { /* später */ }
+    }
+}
+
+async function status() {
+    const kern = await caches.open(KERN), lib = await caches.open(LIB);
+    let k = 0, l = 0;
+    for (const d of KERN_DATEIEN) if (await kern.match(d)) k++;
+    for (const d of LIB_DATEIEN) if (await lib.match(d)) l++;
+    return { version: VERSION, kern: k, kernGesamt: KERN_DATEIEN.length, lib: l, libGesamt: LIB_DATEIEN.length };
+}
+
+self.addEventListener("message", (event) => {
+    const m = event.data || {};
+    if (m.typ === "vorladen") event.waitUntil(vorladen());
+    if (m.typ === "status" && event.ports && event.ports[0]) {
+        event.waitUntil(status().then((s) => event.ports[0].postMessage(s)));
+    }
 });
 
 self.addEventListener("activate", (event) => {
@@ -75,12 +104,13 @@ self.addEventListener("fetch", (event) => {
                 const res = await fetch(req);
                 if (res.ok && /\/(index\.html)?$/.test(url.pathname)) {
                     const kern = await caches.open(KERN);
-                    kern.put("./", res.clone());
+                    await kern.put("./", res.clone());
                 }
                 return res;
             } catch (e) {
                 return (await caches.match(req, { ignoreSearch: true })) ||
                        (await caches.match("./")) ||
+                       (await caches.match("index.html")) ||
                        new Response("Offline – bitte einmal mit Internet öffnen.", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } });
             }
         })());

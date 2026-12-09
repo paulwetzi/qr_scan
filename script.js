@@ -8,7 +8,6 @@ const CONFIG = window.QR_SCAN_CONFIG || {};
 const GERAET = window.qrScanGeraet;
 const STORAGE_KEY = "qr_scan_scans";
 const COOLDOWN_MS = (CONFIG.cooldownSeconds || 20) * 1000;
-const FIX_MAX_AGE_MS = 30000;
 
 const $ = (id) => document.getElementById(id);
 
@@ -95,32 +94,91 @@ function extractVin(text) {
 }
 
 // ---------- GPS im Hintergrund ----------
+// Das Handy liefert laufend Standorte mit Genauigkeit (± Meter). Kurz nach dem Öffnen oder
+// zwischen Gebäuden sind die ersten Werte oft grob (WLAN/Mobilfunk, ±30–80 m). Deshalb:
+//  - beim Scan wird der genaueste Standort aus "kurz vorher bis kurz nachher" genommen,
+//  - reicht er nicht (> GPS_GUT_M), wird bis zu GPS_WARTEN_MS auf einen besseren gewartet
+//    (aber nie über den nächsten Scan hinaus, dann steht man schon beim nächsten Auto),
+//  - bleibt er grob, kommt ein Hinweis und dasselbe Auto darf sofort nochmal gescannt werden.
+
+const GPS_GUT_M = 12;          // so genau -> sofort nehmen
+const GPS_SCHLECHT_M = 25;     // ungenauer -> Hinweis "nochmal scannen"
+const GPS_VORHER_MS = 4000;    // so alt darf ein Standort beim Scannen sein
+const GPS_WARTEN_MS = 10000;   // so lange nach dem Scan auf einen genaueren warten
 
 let lastFix = null;
+let fixes = [];                // {lat, lng, acc, t}
+const fixHoerer = new Set();
+
+function neuerFix(pos) {
+    lastFix = pos;
+    const f = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy, t: Date.now() };
+    fixes.push(f);
+    const grenze = Date.now() - 60000;
+    while (fixes.length && fixes[0].t < grenze) fixes.shift();
+    zeigeGps();
+    fixHoerer.forEach((h) => h(f));
+}
 
 function startGps() {
     if (!navigator.geolocation) return;
     navigator.geolocation.watchPosition(
-        (pos) => { lastFix = pos; },
-        () => { /* kein Fix – beim Scan wird erneut versucht */ },
-        { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
+        neuerFix,
+        () => { zeigeGps(); },
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }
     );
+    setInterval(zeigeGps, 2000);
 }
 
-function freshFix() {
-    return lastFix && Date.now() - lastFix.timestamp < FIX_MAX_AGE_MS ? lastFix : null;
+function besterFix(von, bis) {
+    let best = null;
+    fixes.forEach((f) => { if (f.t >= von && f.t <= bis && (!best || f.acc < best.acc)) best = f; });
+    return best;
 }
 
-function getFix() {
-    const fix = freshFix();
-    if (fix) return Promise.resolve(fix);
+// GPS-Anzeige im Kamerabild: grün = genau, orange = noch grob, grau = kein Signal
+function zeigeGps() {
+    const el = $("gps-anzeige");
+    if (!el) return;
+    const f = fixes.length ? fixes[fixes.length - 1] : null;
+    if (!f || Date.now() - f.t > 30000) {
+        el.textContent = "GPS sucht …";
+        el.className = "gps-keins";
+    } else {
+        el.textContent = "GPS ±" + Math.round(f.acc) + " m";
+        el.className = f.acc <= GPS_GUT_M ? "gps-gut" : f.acc <= GPS_SCHLECHT_M ? "gps-mittel" : "gps-schlecht";
+    }
+}
+
+let laufendeGpsSuche = null;   // wird beim nächsten Scan beendet
+
+function getFix(scanZeit) {
+    // vorherige Suche abschließen: der Nutzer ist schon beim nächsten Auto
+    if (laufendeGpsSuche) laufendeGpsSuche(scanZeit);
     return new Promise((resolve) => {
+        let fertig = false, timer = null;
+        const ende = (bis) => {
+            if (fertig) return;
+            fertig = true;
+            clearTimeout(timer);
+            fixHoerer.delete(hoerer);
+            if (laufendeGpsSuche === abbrechen) laufendeGpsSuche = null;
+            let f = besterFix(scanZeit - GPS_VORHER_MS, bis);
+            // gar nichts Frisches: letzter Standort der letzten 30 s (besser als keiner)
+            if (!f) f = besterFix(scanZeit - 30000, bis);
+            resolve(f);
+        };
+        const hoerer = (f) => { if (f.acc <= GPS_GUT_M) ende(Date.now()); };
+        const abbrechen = (naechsterScan) => ende(naechsterScan);
+
+        const jetzt = besterFix(scanZeit - GPS_VORHER_MS, Date.now());
+        if (jetzt && jetzt.acc <= GPS_GUT_M) { fertig = true; return resolve(jetzt); }
         if (!navigator.geolocation) return resolve(null);
-        navigator.geolocation.getCurrentPosition(
-            (pos) => { lastFix = pos; resolve(pos); },
-            () => resolve(null),
-            { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
-        );
+        fixHoerer.add(hoerer);
+        laufendeGpsSuche = abbrechen;
+        timer = setTimeout(() => ende(Date.now()), GPS_WARTEN_MS);
+        // manche Handys melden im Stehen keine neuen Standorte: direkt einen frischen anfordern
+        navigator.geolocation.getCurrentPosition(neuerFix, () => {}, { enableHighAccuracy: true, maximumAge: 0, timeout: GPS_WARTEN_MS });
     });
 }
 
@@ -137,10 +195,21 @@ function feedback(text) {
     const toast = $("toast");
     toast.textContent = text;
     toast.hidden = false;
+    toast.classList.remove("warnung");
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { toast.hidden = true; }, 1500);
 
     if (navigator.vibrate) navigator.vibrate(120);
+}
+
+function warnung(text) {
+    const toast = $("toast");
+    toast.textContent = text;
+    toast.hidden = false;
+    toast.classList.add("warnung");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toast.hidden = true; toast.classList.remove("warnung"); }, 4000);
+    if (navigator.vibrate) navigator.vibrate([80, 80, 80]);
 }
 
 // ---------- Scannen ----------
@@ -204,11 +273,18 @@ async function speichereScan(e) {
     storeScans();
     render();
 
-    const fix = await getFix();
+    const fix = await getFix(now);
     if (fix) {
-        scan.latitude = fix.coords.latitude;
-        scan.longitude = fix.coords.longitude;
-        scan.accuracy = Math.round(fix.coords.accuracy);
+        scan.latitude = fix.lat;
+        scan.longitude = fix.lng;
+        scan.accuracy = Math.round(fix.acc);
+    }
+    if (!fix || fix.acc > GPS_SCHLECHT_M) {
+        // Standort zu grob: Hinweis, und dasselbe Auto darf gleich nochmal gescannt werden
+        // (der neuere Scan mit besserem Standort gilt dann)
+        keys.forEach((k) => recent.delete(k));
+        warnung("⚠ " + (fix ? "Standort ungenau (±" + Math.round(fix.acc) + " m)" : "Kein GPS-Standort") +
+            "\nKurz stehen bleiben, bis GPS grün ist,\nund nochmal scannen");
     }
     storeScans();
     render();
@@ -306,6 +382,18 @@ function render() {
         const time = document.createElement("span");
         time.className = "time";
         time.textContent = new Date(s.scannedAt).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+        if (s.accuracy != null && s.accuracy > GPS_SCHLECHT_M) {
+            const g = document.createElement("small");
+            g.className = "gps-grob";
+            g.textContent = " ±" + s.accuracy + " m";
+            g.title = "Standort ungenau";
+            time.appendChild(g);
+        } else if (s.latitude == null && Date.now() - Date.parse(s.scannedAt) > GPS_WARTEN_MS + 2000) {
+            const g = document.createElement("small");
+            g.className = "gps-grob";
+            g.textContent = " kein GPS";
+            time.appendChild(g);
+        }
 
         const state = document.createElement("span");
         state.className = "dot " + (s.sent ? "ok" : "pending");
@@ -858,10 +946,46 @@ function zeigeVorschlaege() {
 }
 
 // Offline-Betrieb (sw.js) – nur über https bzw. localhost möglich
+function swFrage(sw, nachricht) {
+    return new Promise((ok) => {
+        const kanal = new MessageChannel();
+        const zeit = setTimeout(() => ok(null), 3000);
+        kanal.port1.onmessage = (e) => { clearTimeout(zeit); ok(e.data); };
+        sw.postMessage(nachricht, [kanal.port2]);
+    });
+}
+
+async function zeigeOfflineStatus() {
+    const el = $("offline-status");
+    if (!el) return;
+    if (!("serviceWorker" in navigator)) { el.textContent = "Offline-Start: von diesem Browser nicht unterstützt"; return; }
+    if (!window.isSecureContext) { el.textContent = "Offline-Start: nur über https möglich"; return; }
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sw = reg && reg.active;
+    if (!sw) { el.textContent = "Offline-Start: wird eingerichtet …"; return; }
+    const s = await swFrage(sw, { typ: "status" });
+    if (!s) { el.textContent = ""; return; }
+    if (s.kern < s.kernGesamt) el.textContent = "Offline-Start: wird eingerichtet … (" + s.kern + "/" + s.kernGesamt + ")";
+    else if (s.lib < s.libGesamt) el.textContent = "Offline-Start bereit ✓ · Texterkennung wird gespeichert (" + s.lib + "/" + s.libGesamt + ")";
+    else el.textContent = "Offline-Start bereit ✓";
+    return s;
+}
+
 if ("serviceWorker" in navigator) {
-    window.addEventListener("load", () => {
-        navigator.serviceWorker.register("sw.js").catch((e) => console.warn("Offline-Speicher nicht verfügbar:", e));
-        // Bitten, dass der Browser die Dateien nicht bei Platzmangel löscht
-        if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    window.addEventListener("load", async () => {
+        try {
+            await navigator.serviceWorker.register("sw.js");
+            // Bitten, dass der Browser die Dateien nicht bei Platzmangel löscht
+            if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+            const reg = await navigator.serviceWorker.ready;
+            if (navigator.onLine && reg.active) reg.active.postMessage({ typ: "vorladen" });
+        } catch (e) {
+            console.warn("Offline-Speicher nicht verfügbar:", e);
+        }
+        zeigeOfflineStatus();
+        const t = setInterval(async () => {
+            const s = await zeigeOfflineStatus();
+            if (s && s.kern >= s.kernGesamt && s.lib >= s.libGesamt) clearInterval(t);
+        }, 5000);
     });
 }
